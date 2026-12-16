@@ -1042,20 +1042,387 @@
         showToast('Sesión bloqueada');
       };
 
-      const handleChangeOwnPin = (currentPin, nextPin) => {
+      // Cambia el PIN del empleado autenticado tras validar su PIN actual
+      const handleChangeOwnPin = (currentPinInput, newPinInput) => {
         if (!currentEmployee) return;
-        const cleanNext = String(nextPin || '').trim();
-        if (String(currentEmployee.pin).trim() !== String(currentPin || '').trim()) {
-          showToast('El PIN actual es incorrecto', 'error');
+        const cleanCurrent = String(currentPinInput || '').trim();
+        const cleanNew = String(newPinInput || '').trim();
+        if (String(currentEmployee.pin).trim() !== cleanCurrent) {
+          showToast('El PIN actual no coincide', 'error');
           return;
         }
-        if (cleanNext.length < 4) {
+        if (cleanNew.length < 4) {
           showToast('El nuevo PIN debe tener al menos 4 caracteres', 'error');
           return;
         }
-        setEmployees((prev) => prev.map((e) => (e.id === currentEmployee.id ? { ...e, pin: cleanNext } : e)));
+        setEmployees((prev) =>
+          prev.map((e) => (e.id === currentEmployee.id ? { ...e, pin: cleanNew } : e))
+        );
         setPersonalPinModalOpen(false);
-        showToast('Tu PIN ha sido actualizado');
+        showToast('PIN actualizado correctamente');
+      };
+
+      // Garantiza que la sesión activa se conserve intacta durante el flujo de cobro
+      const ensureActiveSessionForCheckout = () => {
+        if (sessionLocked) {
+          setSessionLocked(false);
+        }
+        if (!currentEmployeeId && Array.isArray(employees) && employees.length > 0) {
+          const fallbackEmp = employees.find((e) => e.active) || employees[0];
+          if (fallbackEmp) {
+            setCurrentEmployeeId(fallbackEmp.id);
+          }
+        }
+        setLoginModalOpen(false);
+      };
+
+      // Agrega o actualiza un empleado desde el modal de edición/alta
+      const handleSaveEmployee = (empForm, isNew = false) => {
+        const cleanName = String(empForm?.name || '').trim();
+        const cleanPin = String(empForm?.pin || '').trim();
+        const cleanRole = ROLES.includes(empForm?.role) ? empForm.role : 'Barista';
+        if (!cleanName) {
+          showToast('Ingresa el nombre del empleado', 'error');
+          return;
+        }
+        if (cleanPin.length < 4) {
+          showToast('El PIN debe tener al menos 4 caracteres', 'error');
+          return;
+        }
+        if (isNew) {
+          const created = {
+            id: `emp-${Date.now()}`,
+            name: cleanName,
+            role: cleanRole,
+            pin: cleanPin,
+            active: empForm?.active !== false
+          };
+          setEmployees((prev) => [...prev, created]);
+          showToast(`Empleado "${created.name}" agregado`);
+        } else {
+          setEmployees((prev) =>
+            prev.map((e) =>
+              e.id === empForm.id
+                ? { ...e, name: cleanName, role: cleanRole, pin: cleanPin, active: empForm?.active !== false }
+                : e
+            )
+          );
+          showToast(`Empleado "${cleanName}" actualizado`);
+        }
+        setEmployeeEditor(null);
+      };
+
+      // Solicita confirmación para quitar un empleado evitando dejar el sistema sin usuarios activos
+      const requestDeleteEmployee = (empId) => {
+        const target = employees.find((e) => e.id === empId);
+        if (!target) return;
+        const remaining = employees.filter((e) => e.id !== empId);
+        if (remaining.length === 0 || !remaining.some((e) => e.active)) {
+          showToast('Debe quedar al menos un empleado activo en el sistema', 'error');
+          return;
+        }
+        if (currentEmployeeId === empId) {
+          showToast('No puedes quitar al empleado que tiene la sesión activa', 'error');
+          return;
+        }
+        setDeleteConfirmDialog({
+          title: `Quitar a "${target.name}"`,
+          description: `¿Deseas quitar a ${target.name} (${target.role}) de la lista de personal? Su historial de asistencia se conservará.`,
+          confirmLabel: 'Quitar empleado',
+          onConfirm: () => {
+            setEmployees((prev) => prev.filter((e) => e.id !== empId));
+            if (employeeEditor?.data?.id === empId) setEmployeeEditor(null);
+            setDeleteConfirmDialog(null);
+            showToast(`Empleado "${target.name}" quitado`);
+          }
+        });
+      };
+
+      // Guarda o crea un producto desde ProductEditorModal
+      const handleSaveProduct = (formData, isNew = false) => {
+        const cleanName = String(formData?.name || '').trim();
+        if (!cleanName) {
+          showToast('Ingresa el nombre del producto', 'error');
+          return;
+        }
+        const cleanPrice = Math.max(0, Number(formData?.price) || 0);
+        const cleanPrepMinutes = Math.min(60, Math.max(1, Number(formData?.prepMinutes) || 1));
+        const cleanCategory = formData?.category || categories[0] || 'Especialidades';
+        const cleanSizeLabel = String(formData?.sizeLabel || '').trim();
+        const cleanDescription = String(formData?.description || '').trim();
+        const cleanRecipe = Array.isArray(formData?.recipe)
+          ? formData.recipe
+              .filter((r) => r && r.supplyId)
+              .map((r) => ({ supplyId: r.supplyId, qty: Math.max(0, Number(r.qty) || 0) }))
+          : [];
+
+        if (isNew) {
+          const createdProduct = {
+            id: `prod-${Date.now()}`,
+            name: cleanName,
+            category: cleanCategory,
+            sizeLabel: cleanSizeLabel,
+            price: cleanPrice,
+            prepMinutes: cleanPrepMinutes,
+            configurable: formData?.configurable ?? cleanCategory !== 'Panadería',
+            hasMilk: formData?.hasMilk ?? cleanCategory !== 'Panadería',
+            description: cleanDescription,
+            recipe: cleanRecipe
+          };
+          setProducts((prev) => [...prev, createdProduct]);
+          showToast(`Producto "${cleanName}" creado`);
+        } else {
+          setProducts((prev) =>
+            prev.map((p) =>
+              p.id === formData.id
+                ? {
+                    ...p,
+                    name: cleanName,
+                    category: cleanCategory,
+                    sizeLabel: cleanSizeLabel,
+                    price: cleanPrice,
+                    prepMinutes: cleanPrepMinutes,
+                    configurable: formData?.configurable ?? p.configurable,
+                    hasMilk: formData?.hasMilk ?? p.hasMilk,
+                    description: cleanDescription,
+                    recipe: cleanRecipe
+                  }
+                : p
+            )
+          );
+          showToast(`Producto "${cleanName}" actualizado`);
+        }
+        setProductEditor(null);
+      };
+
+      // Solicita confirmación para eliminar un producto del catálogo
+      const requestDeleteProduct = (prodId) => {
+        const target = products.find((p) => p.id === prodId);
+        if (!target) return;
+        setDeleteConfirmDialog({
+          title: `Eliminar "${target.name}"`,
+          description: `¿Deseas eliminar el producto "${target.name}" de la categoría ${target.category}?`,
+          confirmLabel: 'Eliminar producto',
+          onConfirm: () => {
+            setProducts((prev) => prev.filter((p) => p.id !== prodId));
+            setCart((prev) => prev.filter((it) => it.productId !== prodId));
+            if (productEditor?.data?.id === prodId) setProductEditor(null);
+            setDeleteConfirmDialog(null);
+            showToast(`Producto "${target.name}" eliminado`);
+          }
+        });
+      };
+
+      // Solicita confirmación para eliminar un insumo verificando dependencias en recetas y modificadores
+      const requestDeleteSupply = (supplyId) => {
+        const target = supplies.find((s) => s.id === supplyId);
+        if (!target) return;
+        const deps = [];
+        products.forEach((p) => {
+          if ((p.recipe || []).some((r) => r.supplyId === supplyId)) {
+            deps.push(`Producto: ${p.name}`);
+          }
+        });
+        milkOptions.forEach((m) => {
+          if (m.supplyId === supplyId) deps.push(`Leche: ${m.label}`);
+        });
+        syrupOptions.forEach((s) => {
+          if ((s.batchRecipe || []).some((r) => r.supplyId === supplyId)) {
+            deps.push(`Jarabe: ${s.label}`);
+          }
+        });
+        extraOptions.forEach((e) => {
+          if (e.supplyId === supplyId) deps.push(`Extra: ${e.label}`);
+        });
+
+        setDeleteConfirmDialog({
+          title: `Eliminar insumo "${target.name}"`,
+          description:
+            deps.length > 0
+              ? 'Este insumo aparece en las siguientes recetas u opciones. Si continúas, se quitará de ellas:'
+              : `¿Deseas eliminar "${target.name}" del inventario?`,
+          dependencies: deps,
+          confirmLabel: 'Eliminar insumo',
+          onConfirm: () => {
+            setSupplies((prev) => prev.filter((s) => s.id !== supplyId));
+            setProducts((prev) =>
+              prev.map((p) => ({
+                ...p,
+                recipe: (p.recipe || []).filter((r) => r.supplyId !== supplyId)
+              }))
+            );
+            setMilkOptions((prev) =>
+              prev.map((m) => (m.supplyId === supplyId ? { ...m, supplyId: null, qty: 0 } : m))
+            );
+            setSyrupOptions((prev) =>
+              prev.map((s) => ({
+                ...s,
+                batchRecipe: (s.batchRecipe || []).filter((r) => r.supplyId !== supplyId)
+              }))
+            );
+            setExtraOptions((prev) =>
+              prev.map((e) => (e.supplyId === supplyId ? { ...e, supplyId: null, qty: 0 } : e))
+            );
+            if (stockAdjustModal?.id === supplyId) setStockAdjustModal(null);
+            setDeleteConfirmDialog(null);
+            showToast(`Insumo "${target.name}" eliminado`);
+          }
+        });
+      };
+
+      // Helpers de edición y eliminación para tipos de leche
+      const startEditMilk = (mk) => {
+        setEditingMilkId(mk.id);
+        setEditingMilkDraft({ ...mk });
+      };
+
+      const handleSaveEditMilk = () => {
+        if (!editingMilkDraft) return;
+        const cleanLabel = String(editingMilkDraft.label || '').trim();
+        if (!cleanLabel) {
+          showToast('Ingresa el nombre del tipo de leche', 'error');
+          return;
+        }
+        setMilkOptions((prev) =>
+          prev.map((m) =>
+            m.id === editingMilkDraft.id
+              ? {
+                  ...m,
+                  label: cleanLabel,
+                  priceDelta: Number(editingMilkDraft.priceDelta) || 0,
+                  supplyId: editingMilkDraft.supplyId || null,
+                  qty: Number(editingMilkDraft.qty) || 0
+                }
+              : m
+          )
+        );
+        setEditingMilkId(null);
+        setEditingMilkDraft(null);
+        showToast(`Tipo de leche "${cleanLabel}" actualizado`);
+      };
+
+      const requestDeleteMilk = (milkId) => {
+        const target = milkOptions.find((m) => m.id === milkId);
+        if (!target) return;
+        setDeleteConfirmDialog({
+          title: `Eliminar leche "${target.label}"`,
+          description: `¿Deseas quitar "${target.label}" de las opciones de leche?`,
+          confirmLabel: 'Eliminar',
+          onConfirm: () => {
+            setMilkOptions((prev) => prev.filter((m) => m.id !== milkId));
+            if (editingMilkId === milkId) {
+              setEditingMilkId(null);
+              setEditingMilkDraft(null);
+            }
+            setDeleteConfirmDialog(null);
+            showToast(`Tipo de leche "${target.label}" eliminado`);
+          }
+        });
+      };
+
+      // Helpers de edición y eliminación para jarabes
+      const startEditSyrup = (syr) => {
+        setEditingSyrupId(syr.id);
+        setEditingSyrupDraft({
+          ...syr,
+          batchRecipe: Array.isArray(syr.batchRecipe) ? syr.batchRecipe.map((r) => ({ ...r })) : []
+        });
+      };
+
+      const handleSaveEditSyrup = () => {
+        if (!editingSyrupDraft) return;
+        const cleanLabel = String(editingSyrupDraft.label || '').trim();
+        if (!cleanLabel) {
+          showToast('Ingresa el nombre del jarabe', 'error');
+          return;
+        }
+        setSyrupOptions((prev) =>
+          prev.map((s) =>
+            s.id === editingSyrupDraft.id
+              ? {
+                  ...s,
+                  label: cleanLabel,
+                  priceDelta: Number(editingSyrupDraft.priceDelta) || 0,
+                  batchYieldMl: Math.max(50, Number(editingSyrupDraft.batchYieldMl) || 500),
+                  stockMl: Math.max(0, Number(editingSyrupDraft.stockMl) || 0),
+                  servingQtyMl: Math.max(1, Number(editingSyrupDraft.servingQtyMl) || 15),
+                  batchRecipe: Array.isArray(editingSyrupDraft.batchRecipe) ? editingSyrupDraft.batchRecipe : []
+                }
+              : s
+          )
+        );
+        setEditingSyrupId(null);
+        setEditingSyrupDraft(null);
+        showToast(`Jarabe "${cleanLabel}" actualizado`);
+      };
+
+      const requestDeleteSyrup = (syrupId) => {
+        const target = syrupOptions.find((s) => s.id === syrupId);
+        if (!target) return;
+        setDeleteConfirmDialog({
+          title: `Eliminar jarabe "${target.label}"`,
+          description: `¿Deseas eliminar el jarabe "${target.label}" y su receta de batch?`,
+          confirmLabel: 'Eliminar',
+          onConfirm: () => {
+            setSyrupOptions((prev) => prev.filter((s) => s.id !== syrupId));
+            if (editingSyrupId === syrupId) {
+              setEditingSyrupId(null);
+              setEditingSyrupDraft(null);
+            }
+            setDeleteConfirmDialog(null);
+            showToast(`Jarabe "${target.label}" eliminado`);
+          }
+        });
+      };
+
+      // Helpers de edición y eliminación para extras
+      const startEditExtra = (ex) => {
+        setEditingExtraId(ex.id);
+        setEditingExtraDraft({ ...ex });
+      };
+
+      const handleSaveEditExtra = () => {
+        if (!editingExtraDraft) return;
+        const cleanLabel = String(editingExtraDraft.label || '').trim();
+        if (!cleanLabel) {
+          showToast('Ingresa el nombre del extra', 'error');
+          return;
+        }
+        setExtraOptions((prev) =>
+          prev.map((e) =>
+            e.id === editingExtraDraft.id
+              ? {
+                  ...e,
+                  label: cleanLabel,
+                  priceDelta: Number(editingExtraDraft.priceDelta) || 0,
+                  supplyId: editingExtraDraft.supplyId || null,
+                  qty: Number(editingExtraDraft.qty) || 0
+                }
+              : e
+          )
+        );
+        setEditingExtraId(null);
+        setEditingExtraDraft(null);
+        showToast(`Extra "${cleanLabel}" actualizado`);
+      };
+
+      const requestDeleteExtra = (extraId) => {
+        const target = extraOptions.find((e) => e.id === extraId);
+        if (!target) return;
+        setDeleteConfirmDialog({
+          title: `Eliminar extra "${target.label}"`,
+          description: `¿Deseas eliminar "${target.label}" de las opciones extras?`,
+          confirmLabel: 'Eliminar',
+          onConfirm: () => {
+            setExtraOptions((prev) => prev.filter((e) => e.id !== extraId));
+            if (editingExtraId === extraId) {
+              setEditingExtraId(null);
+              setEditingExtraDraft(null);
+            }
+            setDeleteConfirmDialog(null);
+            showToast(`Extra "${target.label}" eliminado`);
+          }
+        });
       };
 
       const computeSyrupBatchCost = (syrup) => {
@@ -1696,6 +2063,8 @@
         setClientReadyForCheckoutNotice(null);
         setClientWaitingForPayment(false);
         setPreCheckoutOpen(false);
+        setSessionLocked(false);
+        setLoginModalOpen(false);
         setCustomerPromptCustomTip('');
         setCustomerPromptTipPct(10);
         setThankYouBannerSale({
@@ -2347,6 +2716,7 @@
                           <button
                             type="button"
                             onClick={() => {
+                              ensureActiveSessionForCheckout();
                               setCustomerPromptStep('tip');
                               setPreCheckoutOpen(true);
                             }}
@@ -2468,6 +2838,7 @@
                             type="button"
                             disabled={cart.length === 0}
                             onClick={() => {
+                              ensureActiveSessionForCheckout();
                               if (clientReadyForCheckoutNotice || clientOrderConfirmed) {
                                 setPreCheckoutOpen(true);
                               } else {
@@ -2875,16 +3246,19 @@
                               if (isEditing) {
                                 return (
                                   <div key={mk.id} className="p-2.5 rounded-lg bg-[#FFFDF9] border border-[#2D6A4F] space-y-2">
-                                    <input
-                                      type="text"
-                                      value={editingMilkDraft.label}
-                                      onChange={(e) => setEditingMilkDraft((d) => ({ ...d, label: e.target.value }))}
-                                      placeholder="Nombre de leche"
-                                      className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg font-semibold"
-                                    />
+                                    <div className="space-y-0.5">
+                                      <label className="text-[10px] font-semibold text-[#4A5D52] block">Nombre del tipo de leche</label>
+                                      <input
+                                        type="text"
+                                        value={editingMilkDraft.label}
+                                        onChange={(e) => setEditingMilkDraft((d) => ({ ...d, label: e.target.value }))}
+                                        placeholder="Nombre de leche"
+                                        className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg font-semibold"
+                                      />
+                                    </div>
                                     <div className="grid grid-cols-2 gap-1.5">
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Cargo $</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Cargo extra ($)</label>
                                         <input
                                           type="number"
                                           value={editingMilkDraft.priceDelta}
@@ -2893,7 +3267,7 @@
                                         />
                                       </div>
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Cant. servicio</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Cantidad por servicio</label>
                                         <input
                                           type="number"
                                           value={editingMilkDraft.qty}
@@ -2902,16 +3276,19 @@
                                         />
                                       </div>
                                     </div>
-                                    <select
-                                      value={editingMilkDraft.supplyId || ''}
-                                      onChange={(e) => setEditingMilkDraft((d) => ({ ...d, supplyId: e.target.value }))}
-                                      className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg"
-                                    >
-                                      <option value="">Sin insumo asociado</option>
-                                      {supplies.map((s) => (
-                                        <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                                      ))}
-                                    </select>
+                                    <div className="space-y-0.5">
+                                      <label className="text-[10px] font-semibold text-[#4A5D52] block">Insumo vinculado</label>
+                                      <select
+                                        value={editingMilkDraft.supplyId || ''}
+                                        onChange={(e) => setEditingMilkDraft((d) => ({ ...d, supplyId: e.target.value }))}
+                                        className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg"
+                                      >
+                                        <option value="">Sin insumo asociado</option>
+                                        {supplies.map((s) => (
+                                          <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                                        ))}
+                                      </select>
+                                    </div>
                                     <div className="flex gap-1.5 pt-1">
                                       <button
                                         type="button"
@@ -2965,39 +3342,51 @@
                             })}
 
                             <div className="space-y-1.5 pt-2 border-t border-[#E6DEC8]">
-                              <input
-                                type="text"
-                                value={newMilkLabel}
-                                onChange={(e) => setNewMilkLabel(e.target.value)}
-                                placeholder="Nombre de leche (ej. Coco)"
-                                className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                              />
-                              <div className="grid grid-cols-2 gap-1.5">
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-semibold text-[#4A5D52] block">Nombre del nuevo tipo de leche</label>
                                 <input
-                                  type="number"
-                                  value={newMilkPrice}
-                                  onChange={(e) => setNewMilkPrice(e.target.value)}
-                                  placeholder="Cargo $"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                                />
-                                <input
-                                  type="number"
-                                  value={newMilkQty}
-                                  onChange={(e) => setNewMilkQty(e.target.value)}
-                                  placeholder="Cant. insumo"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  type="text"
+                                  value={newMilkLabel}
+                                  onChange={(e) => setNewMilkLabel(e.target.value)}
+                                  placeholder="Ej. Coco"
+                                  className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
                                 />
                               </div>
-                              <select
-                                value={newMilkSupplyId}
-                                onChange={(e) => setNewMilkSupplyId(e.target.value)}
-                                className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                              >
-                                <option value="">Sin insumo asociado</option>
-                                {supplies.map((s) => (
-                                  <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                                ))}
-                              </select>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Cargo extra ($)</label>
+                                  <input
+                                    type="number"
+                                    value={newMilkPrice}
+                                    onChange={(e) => setNewMilkPrice(e.target.value)}
+                                    placeholder="0"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Cantidad por servicio</label>
+                                  <input
+                                    type="number"
+                                    value={newMilkQty}
+                                    onChange={(e) => setNewMilkQty(e.target.value)}
+                                    placeholder="200"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-semibold text-[#4A5D52] block">Insumo vinculado</label>
+                                <select
+                                  value={newMilkSupplyId}
+                                  onChange={(e) => setNewMilkSupplyId(e.target.value)}
+                                  className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                >
+                                  <option value="">Sin insumo asociado</option>
+                                  {supplies.map((s) => (
+                                    <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                                  ))}
+                                </select>
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3043,16 +3432,19 @@
 
                                 return (
                                   <div key={syr.id} className="p-2.5 rounded-lg bg-[#FFFDF9] border border-[#2D6A4F] space-y-2">
-                                    <input
-                                      type="text"
-                                      value={editingSyrupDraft.label}
-                                      onChange={(e) => setEditingSyrupDraft((d) => ({ ...d, label: e.target.value }))}
-                                      placeholder="Nombre del jarabe"
-                                      className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg font-semibold"
-                                    />
+                                    <div className="space-y-0.5">
+                                      <label className="text-[10px] font-semibold text-[#4A5D52] block">Nombre del jarabe</label>
+                                      <input
+                                        type="text"
+                                        value={editingSyrupDraft.label}
+                                        onChange={(e) => setEditingSyrupDraft((d) => ({ ...d, label: e.target.value }))}
+                                        placeholder="Nombre del jarabe"
+                                        className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg font-semibold"
+                                      />
+                                    </div>
                                     <div className="grid grid-cols-2 gap-1.5">
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Cargo $</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Cargo extra ($)</label>
                                         <input
                                           type="number"
                                           value={editingSyrupDraft.priceDelta}
@@ -3061,7 +3453,7 @@
                                         />
                                       </div>
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Stock listo (ml)</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Stock listo (ml)</label>
                                         <input
                                           type="number"
                                           value={editingSyrupDraft.stockMl}
@@ -3072,7 +3464,7 @@
                                     </div>
                                     <div className="grid grid-cols-2 gap-1.5">
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Rendimiento batch (ml)</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Rendimiento batch (ml)</label>
                                         <input
                                           type="number"
                                           value={editingSyrupDraft.batchYieldMl}
@@ -3081,7 +3473,7 @@
                                         />
                                       </div>
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Por servicio (ml)</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Por servicio (ml)</label>
                                         <input
                                           type="number"
                                           value={editingSyrupDraft.servingQtyMl}
@@ -3108,44 +3500,52 @@
                                         </button>
                                       </div>
                                       {(editingSyrupDraft.batchRecipe || []).map((ing, idx) => (
-                                        <div key={idx} className="flex gap-1 items-center">
-                                          <select
-                                            value={ing.supplyId}
-                                            onChange={(e) =>
-                                              setEditingSyrupDraft((d) => ({
-                                                ...d,
-                                                batchRecipe: d.batchRecipe.map((x, i) => (i === idx ? { ...x, supplyId: e.target.value } : x))
-                                              }))
-                                            }
-                                            className="flex-1 px-1.5 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg text-[11px]"
-                                          >
-                                            {supplies.map((s) => (
-                                              <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                                            ))}
-                                          </select>
-                                          <input
-                                            type="number"
-                                            value={ing.qty}
-                                            onChange={(e) =>
-                                              setEditingSyrupDraft((d) => ({
-                                                ...d,
-                                                batchRecipe: d.batchRecipe.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) || 0 } : x))
-                                              }))
-                                            }
-                                            className="w-16 px-1.5 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg text-[11px]"
-                                          />
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setEditingSyrupDraft((d) => ({
-                                                ...d,
-                                                batchRecipe: d.batchRecipe.filter((_, i) => i !== idx)
-                                              }))
-                                            }
-                                            className="px-1.5 py-1 rounded bg-red-50 text-red-800 border border-red-200 font-bold"
-                                          >
-                                            ×
-                                          </button>
+                                        <div key={idx} className="grid grid-cols-12 gap-1 items-end">
+                                          <div className="col-span-7">
+                                            <label className="text-[9px] font-semibold text-[#4A5D52] block">Insumo</label>
+                                            <select
+                                              value={ing.supplyId}
+                                              onChange={(e) =>
+                                                setEditingSyrupDraft((d) => ({
+                                                  ...d,
+                                                  batchRecipe: d.batchRecipe.map((x, i) => (i === idx ? { ...x, supplyId: e.target.value } : x))
+                                                }))
+                                              }
+                                              className="w-full px-1.5 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg text-[11px]"
+                                            >
+                                              {supplies.map((s) => (
+                                                <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                                              ))}
+                                            </select>
+                                          </div>
+                                          <div className="col-span-3">
+                                            <label className="text-[9px] font-semibold text-[#4A5D52] block">Cantidad</label>
+                                            <input
+                                              type="number"
+                                              value={ing.qty}
+                                              onChange={(e) =>
+                                                setEditingSyrupDraft((d) => ({
+                                                  ...d,
+                                                  batchRecipe: d.batchRecipe.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) || 0 } : x))
+                                                }))
+                                              }
+                                              className="w-full px-1.5 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg text-[11px]"
+                                            />
+                                          </div>
+                                          <div className="col-span-2">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditingSyrupDraft((d) => ({
+                                                  ...d,
+                                                  batchRecipe: d.batchRecipe.filter((_, i) => i !== idx)
+                                                }))
+                                              }
+                                              className="w-full py-1 rounded bg-red-50 text-red-800 border border-red-200 font-bold"
+                                            >
+                                              ×
+                                            </button>
+                                          </div>
                                         </div>
                                       ))}
                                     </div>
@@ -3230,66 +3630,86 @@
                             })}
 
                             <div className="space-y-1.5 pt-2 border-t border-[#E6DEC8]">
-                              <input
-                                type="text"
-                                value={newSyrupLabel}
-                                onChange={(e) => setNewSyrupLabel(e.target.value)}
-                                placeholder="Nuevo jarabe (ej. Caramelo)"
-                                className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                              />
-                              <div className="grid grid-cols-3 gap-1.5">
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-semibold text-[#4A5D52] block">Nombre del nuevo jarabe</label>
                                 <input
-                                  type="number"
-                                  value={newSyrupPrice}
-                                  onChange={(e) => setNewSyrupPrice(e.target.value)}
-                                  placeholder="Cargo $"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                                />
-                                <input
-                                  type="number"
-                                  value={newSyrupBatchMl}
-                                  onChange={(e) => setNewSyrupBatchMl(e.target.value)}
-                                  placeholder="Batch ml"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                                />
-                                <input
-                                  type="number"
-                                  value={newSyrupServingMl}
-                                  onChange={(e) => setNewSyrupServingMl(e.target.value)}
-                                  placeholder="Serv. ml"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  type="text"
+                                  value={newSyrupLabel}
+                                  onChange={(e) => setNewSyrupLabel(e.target.value)}
+                                  placeholder="Ej. Caramelo"
+                                  className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
                                 />
                               </div>
-                              {newSyrupRecipe.map((ing, idx) => (
-                                <div key={idx} className="flex gap-1 items-center">
-                                  <select
-                                    value={ing.supplyId}
-                                    onChange={(e) =>
-                                      setNewSyrupRecipe((p) => p.map((x, i) => (i === idx ? { ...x, supplyId: e.target.value } : x)))
-                                    }
-                                    className="flex-1 px-2 py-1 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                                  >
-                                    {supplies.map((s) => (
-                                      <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                                    ))}
-                                  </select>
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Cargo extra ($)</label>
                                   <input
                                     type="number"
-                                    value={ing.qty}
-                                    onChange={(e) =>
-                                      setNewSyrupRecipe((p) => p.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) || 0 } : x)))
-                                    }
-                                    className="w-16 px-2 py-1 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                    value={newSyrupPrice}
+                                    onChange={(e) => setNewSyrupPrice(e.target.value)}
+                                    placeholder="10"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
                                   />
-                                  {newSyrupRecipe.length > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => setNewSyrupRecipe((p) => p.filter((_, i) => i !== idx))}
-                                      className="px-2 py-1 rounded-lg bg-red-50 text-red-800 border border-red-200 font-bold"
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Batch (ml)</label>
+                                  <input
+                                    type="number"
+                                    value={newSyrupBatchMl}
+                                    onChange={(e) => setNewSyrupBatchMl(e.target.value)}
+                                    placeholder="500"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Servicio (ml)</label>
+                                  <input
+                                    type="number"
+                                    value={newSyrupServingMl}
+                                    onChange={(e) => setNewSyrupServingMl(e.target.value)}
+                                    placeholder="15"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  />
+                                </div>
+                              </div>
+                              {newSyrupRecipe.map((ing, idx) => (
+                                <div key={idx} className="grid grid-cols-12 gap-1 items-end">
+                                  <div className="col-span-7">
+                                    <label className="text-[9px] font-semibold text-[#4A5D52] block">Insumo receta</label>
+                                    <select
+                                      value={ing.supplyId}
+                                      onChange={(e) =>
+                                        setNewSyrupRecipe((p) => p.map((x, i) => (i === idx ? { ...x, supplyId: e.target.value } : x)))
+                                      }
+                                      className="w-full px-2 py-1 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
                                     >
-                                      ×
-                                    </button>
-                                  )}
+                                      {supplies.map((s) => (
+                                        <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                                      ))}
+                                    </select>
+                                  </div>
+                                  <div className="col-span-3">
+                                    <label className="text-[9px] font-semibold text-[#4A5D52] block">Cantidad</label>
+                                    <input
+                                      type="number"
+                                      value={ing.qty}
+                                      onChange={(e) =>
+                                        setNewSyrupRecipe((p) => p.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) || 0 } : x)))
+                                      }
+                                      className="w-full px-2 py-1 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                    />
+                                  </div>
+                                  <div className="col-span-2">
+                                    {newSyrupRecipe.length > 1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setNewSyrupRecipe((p) => p.filter((_, i) => i !== idx))}
+                                        className="w-full py-1 rounded-lg bg-red-50 text-red-800 border border-red-200 font-bold"
+                                      >
+                                        ×
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               ))}
                               <button
@@ -3335,16 +3755,19 @@
                               if (isEditing) {
                                 return (
                                   <div key={ex.id} className="p-2.5 rounded-lg bg-[#FFFDF9] border border-[#2D6A4F] space-y-2">
-                                    <input
-                                      type="text"
-                                      value={editingExtraDraft.label}
-                                      onChange={(e) => setEditingExtraDraft((d) => ({ ...d, label: e.target.value }))}
-                                      placeholder="Nombre de extra"
-                                      className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg font-semibold"
-                                    />
+                                    <div className="space-y-0.5">
+                                      <label className="text-[10px] font-semibold text-[#4A5D52] block">Nombre del extra</label>
+                                      <input
+                                        type="text"
+                                        value={editingExtraDraft.label}
+                                        onChange={(e) => setEditingExtraDraft((d) => ({ ...d, label: e.target.value }))}
+                                        placeholder="Nombre de extra"
+                                        className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg font-semibold"
+                                      />
+                                    </div>
                                     <div className="grid grid-cols-2 gap-1.5">
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Cargo $</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Cargo extra ($)</label>
                                         <input
                                           type="number"
                                           value={editingExtraDraft.priceDelta}
@@ -3353,7 +3776,7 @@
                                         />
                                       </div>
                                       <div>
-                                        <span className="text-[10px] text-[#4A5D52] block">Cant. servicio</span>
+                                        <label className="text-[10px] font-semibold text-[#4A5D52] block">Cantidad por servicio</label>
                                         <input
                                           type="number"
                                           value={editingExtraDraft.qty}
@@ -3362,16 +3785,19 @@
                                         />
                                       </div>
                                     </div>
-                                    <select
-                                      value={editingExtraDraft.supplyId || ''}
-                                      onChange={(e) => setEditingExtraDraft((d) => ({ ...d, supplyId: e.target.value }))}
-                                      className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg"
-                                    >
-                                      <option value="">Sin insumo asociado</option>
-                                      {supplies.map((s) => (
-                                        <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                                      ))}
-                                    </select>
+                                    <div className="space-y-0.5">
+                                      <label className="text-[10px] font-semibold text-[#4A5D52] block">Insumo vinculado</label>
+                                      <select
+                                        value={editingExtraDraft.supplyId || ''}
+                                        onChange={(e) => setEditingExtraDraft((d) => ({ ...d, supplyId: e.target.value }))}
+                                        className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg"
+                                      >
+                                        <option value="">Sin insumo asociado</option>
+                                        {supplies.map((s) => (
+                                          <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                                        ))}
+                                      </select>
+                                    </div>
                                     <div className="flex gap-1.5 pt-1">
                                       <button
                                         type="button"
@@ -3424,39 +3850,51 @@
                               );
                             })}
                             <div className="space-y-1.5 pt-2 border-t border-[#E6DEC8]">
-                              <input
-                                type="text"
-                                value={newExtraLabel}
-                                onChange={(e) => setNewExtraLabel(e.target.value)}
-                                placeholder="Nombre de extra"
-                                className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                              />
-                              <div className="grid grid-cols-2 gap-1.5">
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-semibold text-[#4A5D52] block">Nombre del nuevo extra</label>
                                 <input
-                                  type="number"
-                                  value={newExtraPrice}
-                                  onChange={(e) => setNewExtraPrice(e.target.value)}
-                                  placeholder="Cargo $"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                                />
-                                <input
-                                  type="number"
-                                  value={newExtraQty}
-                                  onChange={(e) => setNewExtraQty(e.target.value)}
-                                  placeholder="Cant. insumo"
-                                  className="px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  type="text"
+                                  value={newExtraLabel}
+                                  onChange={(e) => setNewExtraLabel(e.target.value)}
+                                  placeholder="Ej. Crema batida"
+                                  className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
                                 />
                               </div>
-                              <select
-                                value={newExtraSupplyId}
-                                onChange={(e) => setNewExtraSupplyId(e.target.value)}
-                                className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
-                              >
-                                <option value="">Sin insumo asociado</option>
-                                {supplies.map((s) => (
-                                  <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                                ))}
-                              </select>
+                              <div className="grid grid-cols-2 gap-1.5">
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Cargo extra ($)</label>
+                                  <input
+                                    type="number"
+                                    value={newExtraPrice}
+                                    onChange={(e) => setNewExtraPrice(e.target.value)}
+                                    placeholder="10"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Cantidad por servicio</label>
+                                  <input
+                                    type="number"
+                                    value={newExtraQty}
+                                    onChange={(e) => setNewExtraQty(e.target.value)}
+                                    placeholder="18"
+                                    className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-0.5">
+                                <label className="text-[10px] font-semibold text-[#4A5D52] block">Insumo vinculado</label>
+                                <select
+                                  value={newExtraSupplyId}
+                                  onChange={(e) => setNewExtraSupplyId(e.target.value)}
+                                  className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                                >
+                                  <option value="">Sin insumo asociado</option>
+                                  {supplies.map((s) => (
+                                    <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                                  ))}
+                                </select>
+                              </div>
                               <button
                                 type="button"
                                 onClick={() => {
@@ -3607,25 +4045,117 @@
                     <div className="lg:col-span-5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl p-4 space-y-4">
                       <h2 className="font-bold text-sm">Tarjetas de regalo</h2>
                       <QuickGiftCardForm
-                        onCreate={({ recipientName, amount }) => {
+                        existingGiftCards={giftCards}
+                        onCreate={({ code, recipientName, amount }) => {
                           const val = Math.max(10, Number(amount) || 0);
-                          const code = `CAT-GIFT-${Math.floor(100 + Math.random() * 900)}`;
+                          const normalizedCustom = String(code || '').trim().toUpperCase().replace(/\s+/g, '-');
+                          let finalCode = normalizedCustom || `CAT-GIFT-${Math.floor(100 + Math.random() * 900)}`;
+                          if (!normalizedCustom) {
+                            while (giftCards.some((g) => g.code.toUpperCase() === finalCode)) {
+                              finalCode = `CAT-GIFT-${Math.floor(100 + Math.random() * 9000)}`;
+                            }
+                          } else if (giftCards.some((g) => g.code.toUpperCase() === finalCode)) {
+                            showToast(`El código "${finalCode}" ya existe`, 'error');
+                            return false;
+                          }
                           setGiftCards((p) => [
                             ...p,
-                            { id: `gc-${Date.now()}`, code, recipientName: recipientName || 'Invitado', initialBalance: val, balance: val, status: 'active', createdAt: Date.now() }
+                            {
+                              id: `gc-${Date.now()}`,
+                              code: finalCode,
+                              recipientName: (recipientName || '').trim() || 'Invitado',
+                              initialBalance: val,
+                              balance: val,
+                              status: 'active',
+                              createdAt: Date.now()
+                            }
                           ]);
-                          showToast(`Tarjeta ${code} emitida`);
+                          showToast(`Tarjeta ${finalCode} emitida`);
+                          return true;
                         }}
                       />
                       <div className="divide-y divide-[#F3ECE0]">
                         {giftCards.map((gc) => (
-                          <div key={gc.id} className="py-2.5 flex justify-between">
-                            <div>
-                              <p className="font-mono font-bold">{gc.code}</p>
-                              <p className="text-[11px] text-[#4A5D52]">{gc.recipientName}</p>
-                            </div>
-                            <span className="font-bold text-[#2D6A4F]">{formatMXN(gc.balance)}</span>
-                          </div>
+                          <GiftCardRow
+                            key={gc.id}
+                            giftCard={gc}
+                            existingGiftCards={giftCards}
+                            customers={customers}
+                            onReassign={({ recipientName, customerId, note }) => {
+                              const cleanRecipient = String(recipientName || '').trim();
+                              if (!cleanRecipient) {
+                                showToast('Indica a quién se reasigna la tarjeta', 'error');
+                                return false;
+                              }
+                              const matchedCust = customerId
+                                ? customers.find((c) => c.id === customerId) || null
+                                : null;
+                              setGiftCards((prev) =>
+                                prev.map((item) => {
+                                  if (item.id !== gc.id) return item;
+                                  const prevHistory = Array.isArray(item.reassignments) ? item.reassignments : [];
+                                  const entry = {
+                                    id: `reas-${Date.now()}`,
+                                    fromRecipient: item.recipientName || 'Invitado',
+                                    toRecipient: cleanRecipient,
+                                    customerId: matchedCust ? matchedCust.id : null,
+                                    note: String(note || '').trim(),
+                                    reassignedBy: currentEmployee?.name || 'Caja',
+                                    reassignedAt: Date.now()
+                                  };
+                                  return {
+                                    ...item,
+                                    recipientName: cleanRecipient,
+                                    assignedCustomerId: matchedCust ? matchedCust.id : null,
+                                    reassignments: [entry, ...prevHistory]
+                                  };
+                                })
+                              );
+                              showToast(`Tarjeta ${gc.code} reasignada a ${cleanRecipient}`);
+                              return true;
+                            }}
+                            onUpdateCode={(nextCode) => {
+                              const cleanCode = String(nextCode || '').trim().toUpperCase().replace(/\s+/g, '-');
+                              if (!cleanCode) {
+                                showToast('El código no puede estar vacío', 'error');
+                                return false;
+                              }
+                              const duplicate = giftCards.some(
+                                (other) => other.id !== gc.id && other.code.toUpperCase() === cleanCode
+                              );
+                              if (duplicate) {
+                                showToast(`El código "${cleanCode}" ya está en uso`, 'error');
+                                return false;
+                              }
+                              setGiftCards((prev) =>
+                                prev.map((item) => (item.id === gc.id ? { ...item, code: cleanCode } : item))
+                              );
+                              showToast(`Código actualizado a ${cleanCode}`);
+                              return true;
+                            }}
+                            onUpdateBalance={(nextBalance) => {
+                              const parsedBal = Number(nextBalance);
+                              if (Number.isNaN(parsedBal) || parsedBal < 0) {
+                                showToast('Ingresa un balance válido (0 o mayor)', 'error');
+                                return false;
+                              }
+                              const cleanBal = Number(parsedBal.toFixed(2));
+                              setGiftCards((prev) =>
+                                prev.map((item) =>
+                                  item.id === gc.id
+                                    ? {
+                                        ...item,
+                                        balance: cleanBal,
+                                        initialBalance: Math.max(Number(item.initialBalance) || 0, cleanBal),
+                                        status: cleanBal > 0 ? 'active' : 'redeemed'
+                                      }
+                                    : item
+                                )
+                              );
+                              showToast(`Balance de ${gc.code} actualizado a ${formatMXN(cleanBal)}`);
+                              return true;
+                            }}
+                          />
                         ))}
                       </div>
                     </div>
@@ -3640,14 +4170,29 @@
                           <h2 className="font-bold text-sm">Equipo, PINs y asistencia</h2>
                           <p className="text-[11px] text-[#4A5D52]">Total horas registradas: {totalWorkedHoursAll} hrs</p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={handleExportAttendanceExcel}
-                          className="px-3 py-1.5 rounded-xl bg-[#2D6A4F] text-white font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <Icon name="Download" className="w-3.5 h-3.5" />
-                          <span>Exportar horarios a Excel</span>
-                        </button>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEmployeeEditor({
+                                isNew: true,
+                                data: { name: '', role: 'Barista', pin: '', active: true }
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold inline-flex items-center gap-1"
+                          >
+                            <Icon name="Plus" className="w-3.5 h-3.5" />
+                            <span>Agregar empleado</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleExportAttendanceExcel}
+                            className="px-3 py-1.5 rounded-xl bg-[#2D6A4F] text-white font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <Icon name="Download" className="w-3.5 h-3.5" />
+                            <span>Exportar horarios a Excel</span>
+                          </button>
+                        </div>
                       </div>
                       <table className="w-full text-left border-collapse">
                         <thead className="border-b border-[#E6DEC8] text-[#4A5D52]">
@@ -3664,7 +4209,14 @@
                             const openAtt = workAttendance.find((a) => a.employeeId === emp.id && !a.clockOut);
                             return (
                               <tr key={emp.id}>
-                                <td className="py-2.5 px-2 font-semibold">{emp.name}</td>
+                                <td className="py-2.5 px-2 font-semibold">
+                                  {emp.name}
+                                  {emp.active === false && (
+                                    <span className="ml-1.5 text-[10px] px-2 py-0.5 rounded-full bg-gray-200 text-gray-700">
+                                      Inactivo
+                                    </span>
+                                  )}
+                                </td>
                                 <td className="py-2.5 px-2">{emp.role}</td>
                                 <td className="py-2.5 px-2 font-mono">{emp.pin}</td>
                                 <td className="py-2.5 px-2">
@@ -3691,13 +4243,20 @@
                                     </button>
                                   )}
                                 </td>
-                                <td className="py-2.5 px-2 text-right">
+                                <td className="py-2.5 px-2 text-right space-x-1.5 whitespace-nowrap">
                                   <button
                                     type="button"
-                                    onClick={() => setEmployeeEditor(emp)}
-                                    className="px-2.5 py-1 rounded-lg border border-[#E6DEC8] bg-[#FAF6EE]"
+                                    onClick={() => setEmployeeEditor({ isNew: false, data: emp })}
+                                    className="px-2.5 py-1 rounded-lg border border-[#E6DEC8] bg-[#FAF6EE] hover:bg-[#F3ECE0] font-medium"
                                   >
                                     Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => requestDeleteEmployee(emp.id)}
+                                    className="px-2.5 py-1 rounded-lg border border-red-200 bg-red-50 text-red-800 hover:bg-red-100 font-medium"
+                                  >
+                                    Quitar
                                   </button>
                                 </td>
                               </tr>
@@ -4133,13 +4692,36 @@
 
               {employeeEditor && (
                 <EmployeeEditorModal
-                  employee={employeeEditor}
+                  isNew={Boolean(employeeEditor.isNew)}
+                  employee={employeeEditor.data || employeeEditor}
                   onClose={() => setEmployeeEditor(null)}
-                  onSave={(upd) => {
-                    setEmployees((p) => p.map((e) => (e.id === upd.id ? upd : e)));
-                    setEmployeeEditor(null);
-                    showToast('Empleado actualizado');
-                  }}
+                  onSave={(upd) => handleSaveEmployee(upd, Boolean(employeeEditor.isNew))}
+                />
+              )}
+
+              {productEditor && (
+                <ProductEditorModal
+                  key={`${productEditor.isNew ? 'new' : 'edit'}-${productEditor.data?.id || 'draft'}`}
+                  isNew={Boolean(productEditor.isNew)}
+                  initialData={productEditor.data}
+                  categories={categories}
+                  supplies={supplies}
+                  onClose={() => setProductEditor(null)}
+                  onSave={(formData) => handleSaveProduct(formData, Boolean(productEditor.isNew))}
+                />
+              )}
+
+              {ticketModalSale && (
+                <TicketModal
+                  sale={ticketModalSale}
+                  linkedCustomer={ticketModalSale.customerId ? customers.find((c) => c.id === ticketModalSale.customerId) || null : null}
+                  printerConfig={printerConfig}
+                  blePrinterName={blePrinterDevice?.name || ''}
+                  bleConnected={Boolean(blePrinterCharacteristic)}
+                  onConnectBle={handleConnectBluetoothPrinter}
+                  onPrintBle={(liveBal) => handlePrintBluetoothReceipt(ticketModalSale, liveBal)}
+                  onNotify={(msg, type = 'success') => showToast(msg, type)}
+                  onClose={() => setTicketModalSaleId(null)}
                 />
               )}
 
@@ -4193,37 +4775,14 @@
                   initialCustomTip={customerPromptCustomTip}
                   customer={activeCustomer}
                   giftCards={giftCards}
-                  onClose={() => setPreCheckoutOpen(false)}
-                  onConfirm={handleCompletePayment}
-                />
-              )}
-
-              {ticketModalSale && (
-                <TicketModal
-                  sale={ticketModalSale}
-                  linkedCustomer={customers.find((c) => c.id === ticketModalSale.customerId) || null}
-                  printerConfig={printerConfig}
-                  blePrinterName={blePrinterDevice?.name || ''}
-                  bleConnected={Boolean(blePrinterCharacteristic)}
-                  onConnectBle={handleConnectBluetoothPrinter}
-                  onPrintBle={(bal) => handlePrintBluetoothReceipt(ticketModalSale, bal)}
-                  onNotify={showToast}
-                  onClose={() => setTicketModalSaleId(null)}
-                />
-              )}
-
-              {productEditor && (
-                <ProductEditorModal
-                  isNew={productEditor.isNew}
-                  initialData={productEditor.data}
-                  categories={categories}
-                  supplies={supplies}
-                  onClose={() => setProductEditor(null)}
-                  onSave={(form) => {
-                    const payload = { ...form, id: productEditor.isNew ? `prod-${Date.now()}` : form.id, price: Number(form.price) || 0 };
-                    setProducts((p) => (productEditor.isNew ? [...p, payload] : p.map((x) => (x.id === payload.id ? payload : x))));
-                    setProductEditor(null);
-                    showToast('Producto guardado');
+                  onClose={() => {
+                    setPreCheckoutOpen(false);
+                    setSessionLocked(false);
+                    setLoginModalOpen(false);
+                  }}
+                  onConfirm={(paymentPayload) => {
+                    ensureActiveSessionForCheckout();
+                    handleCompletePayment(paymentPayload);
                   }}
                 />
               )}
@@ -4286,6 +4845,12 @@
                     setClientScreenStep(st);
                     if (st !== 'order') setClientOrderConfirmed(true);
                   }}
+                  onConfirmOrder={() => {
+                    setClientOrderConfirmed(true);
+                    setClientScreenStep('registration');
+                    showToast('Orden confirmada por el cliente en su pantalla');
+                  }}
+                  onConfirmTipAndNotifyCashier={handleConfirmTipAndNotifyCashier}
                   onSelectExistingCustomer={(custId) => {
                     handleSelectCustomer(custId);
                   }}
@@ -4676,111 +5241,299 @@
       );
     }
 
-    function EmployeeEditorModal({ employee, onClose, onSave }) {
-      const [form, setForm] = useState({ ...employee });
+    // --- MODAL DE MODIFICADORES PARA BEBIDAS CONFIGURABLES EN POS ---
+    function ModifierModal({ product, milkOptions = [], syrupOptions = [], extraOptions = [], onClose, onConfirm }) {
+      const fixedSize = getDefaultMeasureForProduct(product);
+
+      const [selectedMilkId, setSelectedMilkId] = useState(() => {
+        if (!product?.hasMilk) return '';
+        return milkOptions[0]?.id || '';
+      });
+      const [selectedSyrupIds, setSelectedSyrupIds] = useState([]);
+      const [selectedExtraIds, setSelectedExtraIds] = useState([]);
+      const [notes, setNotes] = useState('');
+
+      const toggleSyrup = (syrupId) => {
+        setSelectedSyrupIds((prev) =>
+          prev.includes(syrupId) ? prev.filter((id) => id !== syrupId) : [...prev, syrupId]
+        );
+      };
+
+      const toggleExtra = (extraId) => {
+        setSelectedExtraIds((prev) =>
+          prev.includes(extraId) ? prev.filter((id) => id !== extraId) : [...prev, extraId]
+        );
+      };
+
+      const selectedMilkObj = useMemo(
+        () => (product?.hasMilk ? milkOptions.find((m) => m.id === selectedMilkId) || null : null),
+        [product, milkOptions, selectedMilkId]
+      );
+
+      const selectedSyrupObjs = useMemo(
+        () => syrupOptions.filter((s) => selectedSyrupIds.includes(s.id)),
+        [syrupOptions, selectedSyrupIds]
+      );
+
+      const selectedExtraObjs = useMemo(
+        () => extraOptions.filter((e) => selectedExtraIds.includes(e.id)),
+        [extraOptions, selectedExtraIds]
+      );
+
+      const unitPrice = useMemo(() => {
+        const base = Number(product?.price) || 0;
+        const milkDelta = Number(selectedMilkObj?.priceDelta) || 0;
+        const syrupsDelta = selectedSyrupObjs.reduce((sum, s) => sum + (Number(s.priceDelta) || 0), 0);
+        const extrasDelta = selectedExtraObjs.reduce((sum, e) => sum + (Number(e.priceDelta) || 0), 0);
+        return Number((base + milkDelta + syrupsDelta + extrasDelta).toFixed(2));
+      }, [product, selectedMilkObj, selectedSyrupObjs, selectedExtraObjs]);
+
+      const handleConfirm = () => {
+        const cleanNotes = notes.trim();
+        onConfirm({
+          uid: `cart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          productId: product.id,
+          name: product.name,
+          qty: 1,
+          prepMinutes: Math.max(1, Number(product.prepMinutes) || 4),
+          returnedQty: 0,
+          unitPrice,
+          modifiers: {
+            size: fixedSize,
+            milk: selectedMilkObj ? selectedMilkObj.label : '',
+            milkSupplyId: selectedMilkObj?.supplyId || null,
+            milkQty: Number(selectedMilkObj?.qty) || 0,
+            syrups: selectedSyrupObjs.map((s) => s.label),
+            syrupIds: selectedSyrupObjs.map((s) => s.id),
+            extras: selectedExtraObjs.map((e) => e.label),
+            extraIds: selectedExtraObjs.map((e) => e.id)
+          },
+          notes: cleanNotes
+        });
+      };
+
       return (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-xl text-xs">
-            <div className="flex justify-between"><h3 className="font-bold text-sm">Editar empleado</h3><button type="button" onClick={onClose}>✕</button></div>
-            <input type="text" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
-            <select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl">
-              {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
-            </select>
-            <input type="text" value={form.pin} onChange={(e) => setForm({ ...form, pin: e.target.value })} className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
-            <button type="button" onClick={() => onSave(form)} className="w-full py-2.5 rounded-xl bg-[#1B4332] text-white font-semibold">Guardar</button>
+          <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl text-xs max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between border-b border-[#F3ECE0] pb-2.5">
+              <div>
+                <h3 className="font-bold text-sm text-[#1B4332]">{product.name}</h3>
+                <p className="text-[11px] text-[#4A5D52]">
+                  Precio base: {formatMXN(product.price)}
+                  {fixedSize ? ` · Medida fija: ${fixedSize}` : ''}
+                  {` · Tiempo base: ${product.prepMinutes || 4} min`}
+                </p>
+              </div>
+              <button type="button" onClick={onClose} className="text-[#4A5D52] hover:text-[#1B2A22]">✕</button>
+            </div>
+
+            {fixedSize && (
+              <div className="bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl px-3 py-2 flex items-center justify-between">
+                <span className="font-semibold text-[#1B2A22]">Medida</span>
+                <span className="px-2.5 py-1 rounded-lg bg-[#FFFDF9] border border-[#E6DEC8] font-bold text-[#1B4332]">
+                  {fixedSize}
+                </span>
+              </div>
+            )}
+
+            {product.hasMilk && milkOptions.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="font-semibold text-[#1B2A22] block">Tipo de leche</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {milkOptions.map((mk) => {
+                    const active = selectedMilkId === mk.id;
+                    return (
+                      <button
+                        key={mk.id}
+                        type="button"
+                        onClick={() => setSelectedMilkId(mk.id)}
+                        className={`p-2.5 rounded-xl border text-left flex items-center justify-between ${
+                          active
+                            ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                            : 'bg-[#FAF6EE] text-[#1B2A22] border-[#E6DEC8]'
+                        }`}
+                      >
+                        <span className="font-medium">{mk.label}</span>
+                        <span className="text-[11px]">
+                          {Number(mk.priceDelta) > 0 ? `+${formatMXN(mk.priceDelta)}` : 'Incluida'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {syrupOptions.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="font-semibold text-[#1B2A22] block">Jarabes</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {syrupOptions.map((syr) => {
+                    const active = selectedSyrupIds.includes(syr.id);
+                    return (
+                      <button
+                        key={syr.id}
+                        type="button"
+                        onClick={() => toggleSyrup(syr.id)}
+                        className={`p-2.5 rounded-xl border text-left flex items-center justify-between ${
+                          active
+                            ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
+                            : 'bg-[#FAF6EE] text-[#1B2A22] border-[#E6DEC8]'
+                        }`}
+                      >
+                        <span className="font-medium">{syr.label}</span>
+                        <span className="text-[11px]">+{formatMXN(syr.priceDelta)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {extraOptions.length > 0 && (
+              <div className="space-y-1.5">
+                <span className="font-semibold text-[#1B2A22] block">Extras</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {extraOptions.map((ex) => {
+                    const active = selectedExtraIds.includes(ex.id);
+                    return (
+                      <button
+                        key={ex.id}
+                        type="button"
+                        onClick={() => toggleExtra(ex.id)}
+                        className={`p-2.5 rounded-xl border text-left flex items-center justify-between ${
+                          active
+                            ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
+                            : 'bg-[#FAF6EE] text-[#1B2A22] border-[#E6DEC8]'
+                        }`}
+                      >
+                        <span className="font-medium">{ex.label}</span>
+                        <span className="text-[11px]">+{formatMXN(ex.priceDelta)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-1">
+              <label className="font-semibold text-[#1B2A22] block">Notas de preparación</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Ej. Sin hielo, poca espuma, extra caliente..."
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="py-2.5 px-3 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirm}
+                className="py-2.5 px-3 rounded-xl bg-[#2D6A4F] hover:bg-[#1B4332] text-white font-semibold"
+              >
+                Agregar · {formatMXN(unitPrice)}
+              </button>
+            </div>
           </div>
         </div>
       );
     }
 
-    function ModifierModal({ product, milkOptions, syrupOptions, extraOptions, onClose, onConfirm }) {
-      const defaultMeasure = getDefaultMeasureForProduct(product);
-      const [selectedMilkId, setSelectedMilkId] = useState(product.hasMilk ? milkOptions[0]?.id || '' : '');
-      const [selectedSyrupIds, setSelectedSyrupIds] = useState([]);
-      const [selectedExtraIds, setSelectedExtraIds] = useState([]);
-      const [notes, setNotes] = useState('');
-      const prepMinutes = Math.max(1, Number(product.prepMinutes) || (product.category === 'Panadería' ? 2 : 4));
+    function EmployeeEditorModal({ isNew = false, employee, onClose, onSave }) {
+      const [form, setForm] = useState({
+        id: employee?.id || '',
+        name: employee?.name || '',
+        role: employee?.role || 'Barista',
+        pin: employee?.pin || '',
+        active: employee?.active !== false
+      });
+      const [errMsg, setErrMsg] = useState('');
 
-      const selectedMilk = product.hasMilk ? milkOptions.find((m) => m.id === selectedMilkId) || null : null;
-      const unitPrice =
-        (Number(product.price) || 0) +
-        (selectedMilk ? Number(selectedMilk.priceDelta) || 0 : 0) +
-        selectedSyrupIds.reduce((s, id) => s + (Number(syrupOptions.find((x) => x.id === id)?.priceDelta) || 0), 0) +
-        selectedExtraIds.reduce((s, id) => s + (Number(extraOptions.find((x) => x.id === id)?.priceDelta) || 0), 0);
+      const handleSubmit = () => {
+        if (!form.name.trim()) {
+          setErrMsg('Ingresa el nombre del empleado.');
+          return;
+        }
+        if (String(form.pin || '').trim().length < 4) {
+          setErrMsg('El PIN debe tener al menos 4 caracteres.');
+          return;
+        }
+        setErrMsg('');
+        onSave({ ...form, name: form.name.trim(), pin: String(form.pin).trim() });
+      };
 
       return (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-xl max-h-[90vh] overflow-y-auto text-xs">
+          <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-xl text-xs">
             <div className="flex justify-between items-center">
-              <div><h3 className="font-bold text-sm">{product.name}</h3><p className="text-[#4A5D52]">{defaultMeasure}</p></div>
+              <h3 className="font-bold text-sm">{isNew ? 'Agregar empleado' : 'Modificar empleado'}</h3>
               <button type="button" onClick={onClose}>✕</button>
             </div>
-            {product.hasMilk && (
-              <div className="space-y-1.5">
-                <span className="font-semibold block">Tipo de leche</span>
-                <div className="grid grid-cols-2 gap-2">
-                  {milkOptions.map((mk) => (
-                    <button key={mk.id} type="button" onClick={() => setSelectedMilkId(mk.id)} className={`p-2 rounded-xl border flex justify-between ${selectedMilkId === mk.id ? 'border-[#1B4332] bg-[#D8F3DC]/60 font-semibold' : 'border-[#E6DEC8] bg-[#FAF6EE]'}`}>
-                      <span>{mk.label}</span><span>{mk.priceDelta > 0 ? `+${formatMXN(mk.priceDelta)}` : 'Incluida'}</span>
-                    </button>
-                  ))}
-                </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-[#4A5D52] block">Nombre completo</label>
+              <input
+                type="text"
+                value={form.name}
+                onChange={(e) => {
+                  setForm({ ...form, name: e.target.value });
+                  if (errMsg) setErrMsg('');
+                }}
+                placeholder="Ej. Camila López"
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-[#4A5D52] block">Puesto / Rol</label>
+              <select
+                value={form.role}
+                onChange={(e) => setForm({ ...form, role: e.target.value })}
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+              >
+                {ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-[#4A5D52] block">PIN de acceso (4+ dígitos)</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={form.pin}
+                onChange={(e) => {
+                  setForm({ ...form, pin: e.target.value });
+                  if (errMsg) setErrMsg('');
+                }}
+                placeholder="Ej. 4821"
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl font-mono"
+              />
+            </div>
+            <label className="flex items-center justify-between bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl px-3 py-2">
+              <span className="font-medium">Empleado activo para iniciar sesión</span>
+              <input
+                type="checkbox"
+                checked={form.active !== false}
+                onChange={(e) => setForm({ ...form, active: e.target.checked })}
+              />
+            </label>
+            {errMsg && (
+              <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-800 font-medium">
+                {errMsg}
               </div>
             )}
-            <div className="space-y-1.5">
-              <span className="font-semibold block">Jarabes</span>
-              <div className="grid grid-cols-2 gap-2">
-                {syrupOptions.map((syr) => {
-                  const active = selectedSyrupIds.includes(syr.id);
-                  return (
-                    <button key={syr.id} type="button" onClick={() => setSelectedSyrupIds((p) => (p.includes(syr.id) ? p.filter((x) => x !== syr.id) : [...p, syr.id]))} className={`p-2 rounded-xl border flex justify-between ${active ? 'border-[#1B4332] bg-[#D8F3DC]/60 font-semibold' : 'border-[#E6DEC8] bg-[#FAF6EE]'}`}>
-                      <span>{syr.label}</span><span>+{formatMXN(syr.priceDelta)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <div className="space-y-1.5">
-              <span className="font-semibold block">Extras</span>
-              <div className="grid grid-cols-2 gap-2">
-                {extraOptions.map((ex) => {
-                  const active = selectedExtraIds.includes(ex.id);
-                  return (
-                    <button key={ex.id} type="button" onClick={() => setSelectedExtraIds((p) => (p.includes(ex.id) ? p.filter((x) => x !== ex.id) : [...p, ex.id]))} className={`p-2 rounded-xl border flex justify-between ${active ? 'border-[#1B4332] bg-[#D8F3DC]/60 font-semibold' : 'border-[#E6DEC8] bg-[#FAF6EE]'}`}>
-                      <span>{ex.label}</span><span>+{formatMXN(ex.priceDelta)}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-            <input type="text" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Notas para barra..." className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
             <button
               type="button"
-              onClick={() =>
-                onConfirm({
-                  uid: `cart-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                  productId: product.id,
-                  name: product.name,
-                  qty: 1,
-                  prepMinutes: Math.max(1, Number(prepMinutes) || 3),
-                  returnedQty: 0,
-                  unitPrice,
-                  modifiers: {
-                    size: defaultMeasure,
-                    milk: selectedMilk ? selectedMilk.label : '',
-                    milkSupplyId: selectedMilk?.supplyId || null,
-                    milkQty: selectedMilk?.qty || 0,
-                    syrups: selectedSyrupIds.map((id) => syrupOptions.find((s) => s.id === id)?.label).filter(Boolean),
-                    syrupIds: selectedSyrupIds,
-                    extras: selectedExtraIds.map((id) => extraOptions.find((ex) => ex.id === id)?.label).filter(Boolean),
-                    extraIds: selectedExtraIds
-                  },
-                  notes: notes.trim()
-                })
-              }
-              className="w-full py-2.5 rounded-xl bg-[#1B4332] text-white font-semibold"
+              onClick={handleSubmit}
+              className="w-full py-2.5 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
             >
-              Agregar · {formatMXN(unitPrice)}
+              {isNew ? 'Agregar empleado' : 'Guardar cambios'}
             </button>
           </div>
         </div>
@@ -5001,32 +5754,60 @@
         ? Number(sale.customerBalanceAfter)
         : null;
       const plainText = buildPlainReceiptText(sale, cfg, liveCustomerBalance);
+      const [recipientEmail, setRecipientEmail] = useState(
+        () => linkedCustomer?.email || sale.customerEmail || ''
+      );
+
+      useEffect(() => {
+        setRecipientEmail(linkedCustomer?.email || sale.customerEmail || '');
+      }, [sale.id, linkedCustomer?.email, sale.customerEmail]);
+
+      const copyToClipboardFallback = (text) => {
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(text).catch(() => {});
+          }
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch (e) {}
+      };
 
       const handleCopyTicket = () => {
         try {
-          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-            navigator.clipboard.writeText(plainText).then(() => {
-              if (onNotify) onNotify('Ticket copiado al portapapeles');
-            }).catch(() => {
-              const ta = document.createElement('textarea');
-              ta.value = plainText;
-              document.body.appendChild(ta);
-              ta.select();
-              document.execCommand('copy');
-              document.body.removeChild(ta);
-              if (onNotify) onNotify('Ticket copiado al portapapeles');
-            });
-          } else {
-            const ta = document.createElement('textarea');
-            ta.value = plainText;
-            document.body.appendChild(ta);
-            ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-            if (onNotify) onNotify('Ticket copiado al portapapeles');
-          }
+          copyToClipboardFallback(plainText);
+          if (onNotify) onNotify('Ticket copiado al portapapeles');
         } catch (e) {
           if (onNotify) onNotify('No se pudo copiar el ticket', 'error');
+        }
+      };
+
+      const handleSendEmailTicket = () => {
+        const cleanEmail = String(recipientEmail || '').trim();
+        const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+        if (!isValidEmail) {
+          if (onNotify) onNotify('Ingresa un correo electrónico válido', 'error');
+          return;
+        }
+        try {
+          copyToClipboardFallback(plainText);
+          const subject = encodeURIComponent(`Ticket #${sale.folio} · CATARSISTAB`);
+          const body = encodeURIComponent(plainText);
+          const mailtoUrl = `mailto:${encodeURIComponent(cleanEmail)}?subject=${subject}&body=${body}`;
+          const link = document.createElement('a');
+          link.href = mailtoUrl;
+          link.style.display = 'none';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+          if (onNotify) {
+            onNotify(`Correo preparado para ${cleanEmail} (ticket también copiado al portapapeles)`);
+          }
+        } catch (e) {
+          if (onNotify) onNotify('No se pudo abrir el cliente de correo', 'error');
         }
       };
 
@@ -5126,6 +5907,28 @@
               <button type="button" onClick={() => window.print()} className="py-2 rounded-xl bg-[#1B4332] text-white font-semibold">Imprimir ({cfg.paperWidthMm}mm)</button>
               <button type="button" onClick={handleCopyTicket} className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold">Copiar</button>
             </div>
+            <div className="bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-2.5 space-y-2">
+              <label className="text-[11px] font-semibold text-[#1B4332] block">Enviar ticket por correo electrónico</label>
+              <div className="flex gap-1.5">
+                <input
+                  type="email"
+                  value={recipientEmail}
+                  onChange={(e) => setRecipientEmail(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleSendEmailTicket();
+                  }}
+                  placeholder="cliente@correo.com"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleSendEmailTicket}
+                  className="px-3 py-1.5 rounded-lg bg-[#2D6A4F] hover:bg-[#1B4332] text-white font-semibold shrink-0"
+                >
+                  Enviar
+                </button>
+              </div>
+            </div>
             <button type="button" onClick={() => (bleConnected ? onPrintBle(liveCustomerBalance) : onConnectBle())} className="w-full py-2 rounded-xl border border-[#2D6A4F] bg-[#D8F3DC]/50 text-[#1B4332] font-semibold">
               {bleConnected ? `Imprimir BLE (${blePrinterName || 'Térmica'})` : 'Conectar impresora Bluetooth'}
             </button>
@@ -5209,138 +6012,309 @@
             <div className="grid grid-cols-3 gap-2">
               <div className="space-y-1">
                 <label className="font-semibold text-[#4A5D52] block">Categoría</label>
-                <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl">
-                  {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+                <select
+                  value={form.category}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    const isBakery = nextCat === 'Panadería';
+                    setForm((prev) => ({
+                      ...prev,
+                      category: nextCat,
+                      configurable: isBakery ? false : prev.configurable,
+                      hasMilk: isBakery ? false : prev.hasMilk,
+                      sizeLabel: isBakery ? '' : prev.sizeLabel || '12oz'
+                    }));
+                  }}
+                  className="w-full px-2.5 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                >
+                  {categories.map((cat) => (
+                    <option key={cat} value={cat}>{cat}</option>
+                  ))}
                 </select>
               </div>
               <div className="space-y-1">
                 <label className="font-semibold text-[#4A5D52] block">Precio ($)</label>
-                <input type="number" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} placeholder="Precio $" className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={form.price}
+                  onChange={(e) => setForm({ ...form, price: e.target.value })}
+                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                />
               </div>
               <div className="space-y-1">
                 <label className="font-semibold text-[#4A5D52] block">Prep. (min)</label>
                 <input
                   type="number"
-                  min={1}
-                  max={60}
+                  min="1"
+                  max="60"
                   value={form.prepMinutes}
-                  onChange={(e) => setForm({ ...form, prepMinutes: Math.min(60, Math.max(1, Number(e.target.value) || 1)) })}
-                  placeholder="Min. prep"
-                  title="Tiempo de preparación en barra (minutos)"
+                  onChange={(e) => setForm({ ...form, prepMinutes: e.target.value })}
                   className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
                 />
               </div>
             </div>
+
             <div className="space-y-1">
               <label className="font-semibold text-[#4A5D52] block">Medida / Tamaño</label>
-              <input type="text" value={form.sizeLabel} onChange={(e) => setForm({ ...form, sizeLabel: e.target.value })} placeholder="Medida (ej. 12oz)" className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
+              <input
+                type="text"
+                value={form.sizeLabel}
+                onChange={(e) => setForm({ ...form, sizeLabel: e.target.value })}
+                placeholder="Ej. 8oz, 12oz, 16oz o vacío"
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+              />
             </div>
+
             <div className="space-y-1">
               <label className="font-semibold text-[#4A5D52] block">Descripción</label>
-              <input type="text" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Descripción" className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
+              <input
+                type="text"
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                placeholder="Descripción breve para el menú"
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+              />
             </div>
-            <div className="space-y-2 border-t border-[#F3ECE0] pt-2">
-              <div className="flex justify-between items-center">
-                <span className="font-semibold">Receta ({form.recipe.length} insumos)</span>
-                <span className="text-[11px] font-bold text-[#2D6A4F]">Costo receta: {formatMXN(estimatedRecipeCost)}</span>
-              </div>
 
-              <div className="flex gap-1.5 items-center bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-2">
-                <select
-                  value={selectedSupplyToAdd}
-                  onChange={(e) => setSelectedSupplyToAdd(e.target.value)}
-                  disabled={availableSuppliesToAdd.length === 0}
-                  className="flex-1 px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg text-[11px]"
-                >
-                  {availableSuppliesToAdd.length === 0 ? (
-                    <option value="">Todos los insumos ya están en la receta</option>
-                  ) : (
-                    availableSuppliesToAdd.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
-                    ))
-                  )}
-                </select>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="flex items-center justify-between bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl px-3 py-2">
+                <span>Pedir opciones en POS</span>
                 <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={newIngredientQty}
-                  onChange={(e) => setNewIngredientQty(e.target.value)}
-                  placeholder="Cant."
-                  className="w-16 px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg text-[11px]"
+                  type="checkbox"
+                  checked={Boolean(form.configurable)}
+                  onChange={(e) => setForm({ ...form, configurable: e.target.checked })}
                 />
-                <button
-                  type="button"
-                  disabled={availableSuppliesToAdd.length === 0}
-                  onClick={handleAddIngredient}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] disabled:opacity-40 text-white font-semibold shrink-0"
-                >
-                  + Agregar
-                </button>
+              </label>
+              <label className="flex items-center justify-between bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl px-3 py-2">
+                <span>Permite elegir leche</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(form.hasMilk)}
+                  onChange={(e) => setForm({ ...form, hasMilk: e.target.checked })}
+                />
+              </label>
+            </div>
+
+            <div className="bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#1B4332]">Receta de insumos</span>
+                <span className="text-[11px] font-semibold text-[#2D6A4F]">
+                  Costo estimado: {formatMXN(estimatedRecipeCost)}
+                </span>
               </div>
 
-              {form.recipe.length === 0 ? (
-                <p className="text-[11px] text-[#4A5D52] text-center py-2 bg-[#FAF6EE] rounded-xl border border-dashed border-[#E6DEC8]">
-                  Este producto no tiene insumos asignados en su receta.
-                </p>
+              {(form.recipe || []).length === 0 ? (
+                <p className="text-[11px] text-[#4A5D52]">Sin insumos asignados a este producto.</p>
               ) : (
-                form.recipe.map((ing, idx) => {
-                  const currentSup = supplies.find((s) => s.id === ing.supplyId);
-                  return (
-                    <div key={`${ing.supplyId}-${idx}`} className="flex gap-1.5 items-center">
-                      <select
-                        value={ing.supplyId}
-                        onChange={(e) => setForm({ ...form, recipe: form.recipe.map((x, i) => (i === idx ? { ...x, supplyId: e.target.value } : x)) })}
-                        className="flex-1 px-2 py-1.5 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg"
-                      >
-                        {supplies.map((s) => {
-                          const alreadyUsedElsewhere = s.id !== ing.supplyId && usedSupplyIds.has(s.id);
-                          return (
-                            <option key={s.id} value={s.id} disabled={alreadyUsedElsewhere}>
-                              {s.name} ({s.unit}){alreadyUsedElsewhere ? ' · ya agregado' : ''}
-                            </option>
-                          );
-                        })}
-                      </select>
-                      <input
-                        type="number"
-                        min="0"
-                        step="any"
-                        value={ing.qty}
-                        onChange={(e) => setForm({ ...form, recipe: form.recipe.map((x, i) => (i === idx ? { ...x, qty: Number(e.target.value) || 0 } : x)) })}
-                        className="w-16 px-2 py-1.5 bg-[#FAF6EE] border border-[#E6DEC8] rounded-lg"
-                      />
-                      <span className="text-[10px] text-[#4A5D52] w-6">{currentSup?.unit || ''}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveIngredient(idx)}
-                        title="Quitar insumo de la receta"
-                        className="px-2 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 font-bold shrink-0"
-                      >
-                        Quitar
-                      </button>
-                    </div>
-                  );
-                })
+                <div className="space-y-1.5">
+                  {(form.recipe || []).map((ing, idx) => {
+                    const sup = supplies.find((s) => s.id === ing.supplyId);
+                    return (
+                      <div key={idx} className="grid grid-cols-12 gap-1.5 items-center bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg p-1.5">
+                        <div className="col-span-6 font-medium truncate">
+                          {sup ? `${sup.name} (${sup.unit})` : ing.supplyId}
+                        </div>
+                        <div className="col-span-4">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={ing.qty}
+                            onChange={(e) => {
+                              const nextQty = Math.max(0, Number(e.target.value) || 0);
+                              setForm((prev) => ({
+                                ...prev,
+                                recipe: prev.recipe.map((r, i) => (i === idx ? { ...r, qty: nextQty } : r))
+                              }));
+                            }}
+                            className="w-full px-2 py-1 bg-[#FAF6EE] border border-[#E6DEC8] rounded-md text-xs"
+                          />
+                        </div>
+                        <div className="col-span-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveIngredient(idx)}
+                            className="px-2 py-1 rounded-md bg-red-50 text-red-800 border border-red-200 font-bold"
+                            title="Quitar insumo"
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {availableSuppliesToAdd.length > 0 && (
+                <div className="grid grid-cols-12 gap-1.5 pt-1.5 border-t border-[#E6DEC8] items-end">
+                  <div className="col-span-6">
+                    <label className="text-[10px] font-semibold text-[#4A5D52] block">Agregar insumo</label>
+                    <select
+                      value={selectedSupplyToAdd}
+                      onChange={(e) => setSelectedSupplyToAdd(e.target.value)}
+                      className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg text-xs"
+                    >
+                      {availableSuppliesToAdd.map((s) => (
+                        <option key={s.id} value={s.id}>{s.name} ({s.unit})</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="col-span-3">
+                    <label className="text-[10px] font-semibold text-[#4A5D52] block">Cantidad</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={newIngredientQty}
+                      onChange={(e) => setNewIngredientQty(e.target.value)}
+                      className="w-full px-2 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg text-xs"
+                    />
+                  </div>
+                  <div className="col-span-3">
+                    <button
+                      type="button"
+                      onClick={handleAddIngredient}
+                      className="w-full py-1.5 rounded-lg bg-[#2D6A4F] hover:bg-[#1B4332] text-white font-semibold"
+                    >
+                      + Agregar
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
-            <button type="button" onClick={() => { if (form.name.trim()) onSave(form); }} className="w-full py-2.5 rounded-xl bg-[#1B4332] text-white font-semibold">Guardar</button>
+
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="py-2.5 px-3 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => onSave(form)}
+                className="py-2.5 px-3 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
+              >
+                Guardar producto
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function QuickCustomerForm({ onCreate }) {
+      const [name, setName] = useState('');
+      const [phone, setPhone] = useState('');
+      const [email, setEmail] = useState('');
+      const [marketingOptIn, setMarketingOptIn] = useState(true);
+
+      const handleAdd = () => {
+        if (!name.trim()) return;
+        const created = onCreate({
+          name: name.trim(),
+          phone: phone.trim(),
+          email: email.trim(),
+          marketingOptIn
+        });
+        if (created) {
+          setName('');
+          setPhone('');
+          setEmail('');
+        }
+      };
+
+      return (
+        <div className="bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-3 space-y-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Nombre del cliente"
+              className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+            />
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="Teléfono"
+              className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+            />
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Correo electrónico"
+              className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-[#4A5D52]">
+              <input
+                type="checkbox"
+                checked={marketingOptIn}
+                onChange={(e) => setMarketingOptIn(e.target.checked)}
+              />
+              <span>Recibir promociones y novedades</span>
+            </label>
+            <button
+              type="button"
+              onClick={handleAdd}
+              className="px-3 py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
+            >
+              + Registrar cliente
+            </button>
           </div>
         </div>
       );
     }
 
     function StockAdjustModal({ supply, onClose, onApply }) {
-      const [qty, setQty] = useState(100);
+      const [delta, setDelta] = useState(supply?.unit === 'pza' ? 10 : 500);
+      if (!supply) return null;
+
       return (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
           <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-xl text-xs">
-            <div className="flex justify-between"><h3 className="font-bold text-sm">{supply.name}</h3><button type="button" onClick={onClose}>✕</button></div>
-            <p className="text-[#4A5D52]">Stock actual: <strong>{supply.stock} {supply.unit}</strong></p>
-            <input type="number" value={qty} onChange={(e) => setQty(e.target.value)} className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={() => onApply(-(Math.abs(Number(qty) || 0)))} className="py-2 rounded-xl bg-red-100 text-red-900 font-semibold">- Restar</button>
-              <button type="button" onClick={() => onApply(Math.abs(Number(qty) || 0))} className="py-2 rounded-xl bg-[#2D6A4F] text-white font-semibold">+ Sumar</button>
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-sm">Ajustar stock · {supply.name}</h3>
+              <button type="button" onClick={onClose}>✕</button>
+            </div>
+            <p className="text-[#4A5D52]">
+              Stock actual: <strong>{supply.stock} {supply.unit}</strong> (Mínimo: {supply.minStock} {supply.unit})
+            </p>
+            <div className="space-y-1">
+              <label className="font-semibold text-[#4A5D52] block">
+                Cantidad a sumar o restar ({supply.unit}) · usa negativo para restar
+              </label>
+              <input
+                type="number"
+                step="any"
+                value={delta}
+                onChange={(e) => setDelta(e.target.value)}
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl font-mono"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => onApply(Number(delta) || 0)}
+                className="py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
+              >
+                Aplicar ajuste
+              </button>
             </div>
           </div>
         </div>
@@ -5353,49 +6327,451 @@
       const [stock, setStock] = useState(1000);
       const [minStock, setMinStock] = useState(200);
       const [costPerUnit, setCostPerUnit] = useState(0.1);
+
+      const handleSave = () => {
+        if (!name.trim()) return;
+        onCreate({
+          name: name.trim(),
+          unit,
+          stock: Math.max(0, Number(stock) || 0),
+          minStock: Math.max(0, Number(minStock) || 0),
+          costPerUnit: Math.max(0, Number(costPerUnit) || 0)
+        });
+      };
+
       return (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
           <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-xl text-xs">
-            <div className="flex justify-between"><h3 className="font-bold text-sm">Nuevo insumo</h3><button type="button" onClick={onClose}>✕</button></div>
-            <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre" className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
-            <div className="grid grid-cols-2 gap-2">
-              <select value={unit} onChange={(e) => setUnit(e.target.value)} className="px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl">
-                <option value="g">g</option><option value="ml">ml</option><option value="pza">pza</option>
-              </select>
-              <input type="number" value={costPerUnit} onChange={(e) => setCostPerUnit(e.target.value)} placeholder="Costo unit." className="px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-sm">Nuevo insumo</h3>
+              <button type="button" onClick={onClose}>✕</button>
+            </div>
+            <div className="space-y-1">
+              <label className="font-semibold text-[#4A5D52] block">Nombre del insumo</label>
+              <input
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Ej. Jarabe base / Vaso 16oz"
+                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+              />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <input type="number" value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Stock" className="px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
-              <input type="number" value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Mínimo" className="px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl" />
+              <div className="space-y-1">
+                <label className="font-semibold text-[#4A5D52] block">Unidad</label>
+                <select
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                >
+                  <option value="g">g (gramos)</option>
+                  <option value="ml">ml (mililitros)</option>
+                  <option value="pza">pza (piezas)</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="font-semibold text-[#4A5D52] block">Costo unitario ($)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={costPerUnit}
+                  onChange={(e) => setCostPerUnit(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                />
+              </div>
             </div>
-            <button type="button" onClick={() => { if (name.trim()) onCreate({ name: name.trim(), unit, stock: Number(stock) || 0, minStock: Number(minStock) || 0, costPerUnit: Number(costPerUnit) || 0 }); }} className="w-full py-2.5 rounded-xl bg-[#1B4332] text-white font-semibold">Crear</button>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-1">
+                <label className="font-semibold text-[#4A5D52] block">Stock inicial</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={stock}
+                  onChange={(e) => setStock(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="font-semibold text-[#4A5D52] block">Stock mínimo</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={minStock}
+                  onChange={(e) => setMinStock(e.target.value)}
+                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={onClose}
+                className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={handleSave}
+                className="py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
+              >
+                Guardar insumo
+              </button>
+            </div>
           </div>
         </div>
       );
     }
 
-    function QuickCustomerForm({ onCreate }) {
-      const [name, setName] = useState('');
-      const [phone, setPhone] = useState('');
-      const [email, setEmail] = useState('');
+    function QuickGiftCardForm({ existingGiftCards = [], onCreate }) {
+      const [customCode, setCustomCode] = useState('');
+      const [recipientName, setRecipientName] = useState('');
+      const [amount, setAmount] = useState(200);
+      const [errMsg, setErrMsg] = useState('');
+
+      const normalizedCode = String(customCode || '').trim().toUpperCase().replace(/\s+/g, '-');
+      const isDuplicate =
+        Boolean(normalizedCode) &&
+        existingGiftCards.some((gc) => gc.code.toUpperCase() === normalizedCode);
+
+      const handleGenerateRandomCode = () => {
+        let candidate = `CAT-GIFT-${Math.floor(100 + Math.random() * 900)}`;
+        while (existingGiftCards.some((gc) => gc.code.toUpperCase() === candidate)) {
+          candidate = `CAT-GIFT-${Math.floor(100 + Math.random() * 9000)}`;
+        }
+        setCustomCode(candidate);
+        if (errMsg) setErrMsg('');
+      };
+
+      const handleEmit = () => {
+        const parsedAmount = Math.max(10, Number(amount) || 0);
+        if (isDuplicate) {
+          setErrMsg('Ese código ya está asignado a otra tarjeta.');
+          return;
+        }
+        const ok = onCreate
+          ? onCreate({
+              code: normalizedCode,
+              recipientName: recipientName.trim() || 'Invitado',
+              amount: parsedAmount
+            })
+          : true;
+        if (ok === false) return;
+        setCustomCode('');
+        setRecipientName('');
+        setAmount(200);
+        setErrMsg('');
+      };
+
       return (
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-3">
-          <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="Nombre" className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg" />
-          <input type="text" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Teléfono" className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg" />
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Correo" className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg" />
-          <button type="button" onClick={() => { if (!name.trim()) return; onCreate({ name, phone, email, marketingOptIn: true }); setName(''); setPhone(''); setEmail(''); }} className="py-1.5 px-3 rounded-lg bg-[#1B4332] text-white font-semibold">+ Agregar</button>
+        <div className="bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-3 space-y-2">
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[10px] font-semibold text-[#4A5D52]">Código personalizado (opcional)</label>
+              <button
+                type="button"
+                onClick={handleGenerateRandomCode}
+                className="text-[10px] font-semibold text-[#2D6A4F] hover:underline"
+              >
+                Generar código
+              </button>
+            </div>
+            <input
+              type="text"
+              value={customCode}
+              onChange={(e) => {
+                setCustomCode(e.target.value);
+                if (errMsg) setErrMsg('');
+              }}
+              placeholder="Ej. VIP-ANA-2026 (o automático)"
+              className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg font-mono uppercase"
+            />
+            {(errMsg || isDuplicate) && (
+              <p className="text-[10px] text-red-700 font-medium">
+                {errMsg || 'Ese código ya está asignado a otra tarjeta.'}
+              </p>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={recipientName}
+              onChange={(e) => setRecipientName(e.target.value)}
+              placeholder="Destinatario"
+              className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+            />
+            <input
+              type="number"
+              min="10"
+              step="any"
+              value={amount}
+              onChange={(e) => setAmount(e.target.value)}
+              placeholder="Monto ($)"
+              className="px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={handleEmit}
+            className="w-full py-1.5 rounded-lg bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
+          >
+            + Emitir tarjeta de regalo
+          </button>
         </div>
       );
     }
 
-    function QuickGiftCardForm({ onCreate }) {
-      const [recipientName, setRecipientName] = useState('');
-      const [amount, setAmount] = useState(200);
+    function GiftCardRow({ giftCard, existingGiftCards = [], customers = [], onReassign, onUpdateCode, onUpdateBalance }) {
+      const [editing, setEditing] = useState(false);
+      const [reassigning, setReassigning] = useState(false);
+      const [draftCode, setDraftCode] = useState(giftCard.code || '');
+      const [draftBalance, setDraftBalance] = useState(String(giftCard.balance ?? 0));
+      const [targetRecipient, setTargetRecipient] = useState(giftCard.recipientName || '');
+      const [targetCustomerId, setTargetCustomerId] = useState(giftCard.assignedCustomerId || '');
+      const [reassignNote, setReassignNote] = useState('');
+      const [errMsg, setErrMsg] = useState('');
+
+      const cleanDraft = String(draftCode || '').trim().toUpperCase().replace(/\s+/g, '-');
+      const duplicate =
+        Boolean(cleanDraft) &&
+        existingGiftCards.some((other) => other.id !== giftCard.id && other.code.toUpperCase() === cleanDraft);
+
+      const handleSave = () => {
+        if (!cleanDraft) {
+          setErrMsg('Ingresa un código válido.');
+          return;
+        }
+        if (duplicate) {
+          setErrMsg('Ese código ya existe en otra tarjeta.');
+          return;
+        }
+        const parsedBal = Number(draftBalance);
+        if (Number.isNaN(parsedBal) || parsedBal < 0) {
+          setErrMsg('Ingresa un balance válido (0 o mayor).');
+          return;
+        }
+        const codeOk = onUpdateCode ? onUpdateCode(cleanDraft) : true;
+        if (codeOk === false) return;
+        const balOk = onUpdateBalance ? onUpdateBalance(parsedBal) : true;
+        if (balOk === false) return;
+        setEditing(false);
+        setErrMsg('');
+      };
+
+      const handleConfirmReassign = () => {
+        const cleanRecipient = String(targetRecipient || '').trim();
+        if (!cleanRecipient) {
+          setErrMsg('Escribe el nombre del nuevo destinatario.');
+          return;
+        }
+        const ok = onReassign
+          ? onReassign({
+              recipientName: cleanRecipient,
+              customerId: targetCustomerId || '',
+              note: reassignNote.trim()
+            })
+          : true;
+        if (ok === false) return;
+        setReassigning(false);
+        setReassignNote('');
+        setErrMsg('');
+      };
+
+      const resetDraft = () => {
+        setEditing(false);
+        setReassigning(false);
+        setDraftCode(giftCard.code);
+        setDraftBalance(String(giftCard.balance ?? 0));
+        setTargetRecipient(giftCard.recipientName || '');
+        setTargetCustomerId(giftCard.assignedCustomerId || '');
+        setReassignNote('');
+        setErrMsg('');
+      };
+
+      const linkedCust = giftCard.assignedCustomerId
+        ? customers.find((c) => c.id === giftCard.assignedCustomerId) || null
+        : null;
+      const historyList = Array.isArray(giftCard.reassignments) ? giftCard.reassignments : [];
+
       return (
-        <div className="flex gap-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-3">
-          <input type="text" value={recipientName} onChange={(e) => setRecipientName(e.target.value)} placeholder="Para..." className="flex-1 px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg" />
-          <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-24 px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg" />
-          <button type="button" onClick={() => onCreate({ recipientName, amount })} className="px-3 py-1.5 rounded-lg bg-[#1B4332] text-white font-semibold">Emitir</button>
+        <div className="py-2.5 space-y-1.5">
+          {reassigning ? (
+            <div className="bg-[#FAF6EE] border border-[#1B4332] rounded-xl p-2.5 space-y-2">
+              <div className="font-bold text-[#1B4332]">Reasignar tarjeta {giftCard.code}</div>
+              <div className="space-y-0.5">
+                <label className="text-[10px] font-semibold text-[#4A5D52] block">Vincular a cliente registrado (opcional)</label>
+                <select
+                  value={targetCustomerId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setTargetCustomerId(nextId);
+                    if (nextId) {
+                      const found = customers.find((c) => c.id === nextId);
+                      if (found) setTargetRecipient(found.name);
+                    }
+                    if (errMsg) setErrMsg('');
+                  }}
+                  className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                >
+                  <option value="">Destinatario libre / sin vincular</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} {c.phone ? `(${c.phone})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-0.5">
+                <label className="text-[10px] font-semibold text-[#4A5D52] block">Nuevo destinatario</label>
+                <input
+                  type="text"
+                  value={targetRecipient}
+                  onChange={(e) => {
+                    setTargetRecipient(e.target.value);
+                    if (errMsg) setErrMsg('');
+                  }}
+                  placeholder="Nombre de quien recibirá la tarjeta"
+                  className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg font-semibold"
+                />
+              </div>
+              <div className="space-y-0.5">
+                <label className="text-[10px] font-semibold text-[#4A5D52] block">Motivo o nota (opcional)</label>
+                <input
+                  type="text"
+                  value={reassignNote}
+                  onChange={(e) => setReassignNote(e.target.value)}
+                  placeholder="Ej. Transferida a otro invitado"
+                  className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg"
+                />
+              </div>
+              {errMsg && <p className="text-[11px] text-red-700 font-medium">{errMsg}</p>}
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleConfirmReassign}
+                  className="px-3 py-1 rounded-lg bg-[#1B4332] text-white font-semibold"
+                >
+                  Confirmar reasignación
+                </button>
+                <button
+                  type="button"
+                  onClick={resetDraft}
+                  className="px-3 py-1 rounded-lg border border-[#E6DEC8] bg-[#FFFDF9] text-[#4A5D52]"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : editing ? (
+            <div className="bg-[#FAF6EE] border border-[#2D6A4F] rounded-xl p-2.5 space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="space-y-0.5">
+                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Código de tarjeta</label>
+                  <input
+                    type="text"
+                    value={draftCode}
+                    onChange={(e) => {
+                      setDraftCode(e.target.value);
+                      if (errMsg) setErrMsg('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSave();
+                      if (e.key === 'Escape') resetDraft();
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg font-mono uppercase font-bold"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <label className="text-[10px] font-semibold text-[#4A5D52] block">Balance disponible ($ MXN)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={draftBalance}
+                    onChange={(e) => {
+                      setDraftBalance(e.target.value);
+                      if (errMsg) setErrMsg('');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSave();
+                      if (e.key === 'Escape') resetDraft();
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-[#FFFDF9] border border-[#E6DEC8] rounded-lg font-mono font-bold"
+                  />
+                </div>
+              </div>
+              {(errMsg || duplicate) && (
+                <p className="text-[11px] text-red-700 font-medium">
+                  {errMsg || 'Ese código ya existe en otra tarjeta.'}
+                </p>
+              )}
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  className="px-3 py-1 rounded-lg bg-[#1B4332] text-white font-semibold"
+                >
+                  Guardar cambios
+                </button>
+                <button
+                  type="button"
+                  onClick={resetDraft}
+                  className="px-3 py-1 rounded-lg border border-[#E6DEC8] bg-[#FFFDF9] text-[#4A5D52]"
+                >
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex justify-between items-center gap-2">
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="font-mono font-bold text-[#1B2A22]">{giftCard.code}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReassigning(false);
+                      setDraftCode(giftCard.code);
+                      setDraftBalance(String(giftCard.balance ?? 0));
+                      setErrMsg('');
+                      setEditing(true);
+                    }}
+                    className="px-2 py-0.5 rounded-md border border-[#E6DEC8] bg-[#FAF6EE] hover:bg-[#F3ECE0] text-[10px] font-semibold text-[#1B4332]"
+                  >
+                    Editar código y balance
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditing(false);
+                      setTargetRecipient(giftCard.recipientName || '');
+                      setTargetCustomerId(giftCard.assignedCustomerId || '');
+                      setReassignNote('');
+                      setErrMsg('');
+                      setReassigning(true);
+                    }}
+                    className="px-2 py-0.5 rounded-md border border-[#2D6A4F]/40 bg-[#D8F3DC]/60 hover:bg-[#D8F3DC] text-[10px] font-semibold text-[#1B4332]"
+                  >
+                    Reasignar
+                  </button>
+                </div>
+                <p className="text-[11px] text-[#4A5D52]">
+                  {giftCard.recipientName}
+                  {linkedCust ? ` · Cliente: ${linkedCust.name}` : ''}
+                </p>
+                {historyList.length > 0 && (
+                  <p className="text-[10px] text-[#4A5D52]">
+                    Última reasignación: de {historyList[0].fromRecipient} → {historyList[0].toRecipient}
+                    {historyList[0].note ? ` (${historyList[0].note})` : ''}
+                  </p>
+                )}
+              </div>
+              <span className="font-bold text-[#2D6A4F]">{formatMXN(giftCard.balance)}</span>
+            </div>
+          )}
         </div>
       );
     }
