@@ -680,7 +680,7 @@
       const bodyHtml = rows
         .map((r) => `<tr>${r.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`)
         .join('');
-      const html = `<!doctype html><html><head><meta charset="UTF-8"/></head><body><table border="1"><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
+      const html = `<!DOCTYPE html><html><head><meta charset="UTF-8"/></head><body><table><thead><tr>${headerHtml}</tr></thead><tbody>${bodyHtml}</tbody></table></body></html>`;
       const blob = new Blob(['\ufeff', html], { type: 'application/vnd.ms-excel;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -689,7 +689,20 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      URL.revokeObjectURL(url);
+    };
+
+    const getSupplyQuickStep = (unit) => {
+      if (unit === 'pza') return 1;
+      if (unit === 'L' || unit === 'kg') return 0.5;
+      return 100;
+    };
+
+    const formatSupplyQty = (val, unit) => {
+      const num = Number(val) || 0;
+      const decimals = unit === 'L' || unit === 'kg' ? 2 : 1;
+      const rounded = Number(num.toFixed(decimals));
+      return Number.isInteger(rounded) ? String(rounded) : String(rounded);
     };
 
     const buildPlainReceiptText = (sale, printerConfig = INITIAL_PRINTER_CONFIG, customerBalanceSnapshot = null) => {
@@ -3059,26 +3072,63 @@
                                 {supplies
                                   .filter((s) => !inventorySupplySearch || s.name.toLowerCase().includes(inventorySupplySearch.toLowerCase()))
                                   .map((sup) => {
-                                    const step = sup.unit === 'pza' ? 1 : 100;
+                                    const step = getSupplyQuickStep(sup.unit);
+                                    const isLow = Number(sup.stock) <= Number(sup.minStock);
                                     return (
-                                      <tr key={sup.id}>
-                                        <td className="py-2.5 px-3 font-semibold">{sup.name}</td>
-                                        <td className="py-2.5 px-3 font-bold text-[#1B4332]">{sup.stock} {sup.unit}</td>
-                                        <td className="py-2.5 px-3 text-center space-x-1 whitespace-nowrap">
-                                          <button
-                                            type="button"
-                                            onClick={() => setSupplies((p) => p.map((s) => (s.id === sup.id ? { ...s, stock: Math.max(0, s.stock - step) } : s)))}
-                                            className="px-2 py-1 rounded-lg bg-red-50 text-red-800 border border-red-200 font-semibold"
-                                          >
-                                            -{step}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => setSupplies((p) => p.map((s) => (s.id === sup.id ? { ...s, stock: s.stock + step } : s)))}
-                                            className="px-2 py-1 rounded-lg bg-[#D8F3DC] text-[#1B4332] font-semibold"
-                                          >
-                                            +{step}
-                                          </button>
+                                      <tr key={sup.id} className={isLow ? 'bg-amber-50/40' : ''}>
+                                        <td className="py-2.5 px-3 font-semibold">
+                                          <div>{sup.name}</div>
+                                          <div className="text-[10px] text-[#4A5D52]">
+                                            Mínimo: {formatSupplyQty(sup.minStock, sup.unit)} {sup.unit}
+                                            {isLow ? ' · Stock bajo' : ''}
+                                          </div>
+                                        </td>
+                                        <td className="py-2.5 px-3 font-bold text-[#1B4332] whitespace-nowrap">
+                                          {formatSupplyQty(sup.stock, sup.unit)} {sup.unit}
+                                        </td>
+                                        <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                                          <div className="inline-flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setSupplies((p) =>
+                                                  p.map((s) =>
+                                                    s.id === sup.id
+                                                      ? { ...s, stock: Math.max(0, Number(((Number(s.stock) || 0) - step).toFixed(3))) }
+                                                      : s
+                                                  )
+                                                )
+                                              }
+                                              className="px-2 py-1 rounded-lg bg-red-50 hover:bg-red-100 text-red-800 border border-red-200 font-bold"
+                                              title={`Restar ${step} ${sup.unit}`}
+                                            >
+                                              -{step}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setSupplies((p) =>
+                                                  p.map((s) =>
+                                                    s.id === sup.id
+                                                      ? { ...s, stock: Math.max(0, Number(((Number(s.stock) || 0) + step).toFixed(3))) }
+                                                      : s
+                                                  )
+                                                )
+                                              }
+                                              className="px-2 py-1 rounded-lg bg-[#D8F3DC] hover:bg-[#b7e4c7] text-[#1B4332] font-bold"
+                                              title={`Sumar ${step} ${sup.unit}`}
+                                            >
+                                              +{step}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => setStockAdjustModal(sup)}
+                                              className="px-2 py-1 rounded-lg border border-[#E6DEC8] bg-[#FFFDF9] hover:bg-[#F3ECE0] text-[10px] font-semibold text-[#1B2A22]"
+                                              title="Ajuste exacto (+/-)"
+                                            >
+                                              +/-
+                                            </button>
+                                          </div>
                                         </td>
                                         <td className="py-2.5 px-3 whitespace-nowrap">
                                           {editingSupplyCostId === sup.id ? (
@@ -6275,47 +6325,151 @@
     }
 
     function StockAdjustModal({ supply, onClose, onApply }) {
-      const [delta, setDelta] = useState(supply?.unit === 'pza' ? 10 : 500);
+      const unit = supply?.unit || 'g';
+      const defaultStep = getSupplyQuickStep(unit);
+      const [mode, setMode] = useState('add'); // 'add' | 'sub'
+      const [amount, setAmount] = useState(String(defaultStep));
+      const [errMsg, setErrMsg] = useState('');
+
       if (!supply) return null;
+
+      const presets =
+        unit === 'pza'
+          ? [1, 5, 10, 25]
+          : unit === 'L' || unit === 'kg'
+          ? [0.25, 0.5, 1, 5]
+          : [50, 100, 500, 1000];
+
+      const absAmount = Math.max(0, Number(amount) || 0);
+      const signedDelta = mode === 'sub' ? -absAmount : absAmount;
+      const previewStock = Math.max(0, Number(((Number(supply.stock) || 0) + signedDelta).toFixed(3)));
+
+      const handleConfirm = (e) => {
+        e?.preventDefault();
+        if (absAmount <= 0) {
+          setErrMsg('Ingresa una cantidad mayor a 0.');
+          return;
+        }
+        setErrMsg('');
+        onApply(signedDelta);
+      };
 
       return (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-          <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-xl text-xs">
-            <div className="flex justify-between items-center">
-              <h3 className="font-bold text-sm">Ajustar stock · {supply.name}</h3>
-              <button type="button" onClick={onClose}>✕</button>
+          <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3.5 shadow-xl text-xs">
+            <div className="flex justify-between items-center border-b border-[#F3ECE0] pb-2">
+              <div>
+                <h3 className="font-bold text-sm text-[#1B4332]">Ajustar stock · {supply.name}</h3>
+                <p className="text-[11px] text-[#4A5D52]">
+                  Actual: <strong>{formatSupplyQty(supply.stock, unit)} {unit}</strong> · Mínimo: {formatSupplyQty(supply.minStock, unit)} {unit}
+                </p>
+              </div>
+              <button type="button" onClick={onClose} className="text-[#4A5D52] hover:text-[#1B2A22]">✕</button>
             </div>
-            <p className="text-[#4A5D52]">
-              Stock actual: <strong>{supply.stock} {supply.unit}</strong> (Mínimo: {supply.minStock} {supply.unit})
-            </p>
-            <div className="space-y-1">
-              <label className="font-semibold text-[#4A5D52] block">
-                Cantidad a sumar o restar ({supply.unit}) · usa negativo para restar
-              </label>
-              <input
-                type="number"
-                step="any"
-                value={delta}
-                onChange={(e) => setDelta(e.target.value)}
-                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl font-mono"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={() => onApply(Number(delta) || 0)}
-                className="py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
-              >
-                Aplicar ajuste
-              </button>
-            </div>
+
+            <form onSubmit={handleConfirm} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('add');
+                    if (errMsg) setErrMsg('');
+                  }}
+                  className={`py-2 px-3 rounded-xl border font-bold transition ${
+                    mode === 'add'
+                      ? 'bg-[#2D6A4F] text-white border-[#2D6A4F]'
+                      : 'bg-[#FAF6EE] text-[#1B2A22] border-[#E6DEC8]'
+                  }`}
+                >
+                  + Sumar stock (Entrada)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('sub');
+                    if (errMsg) setErrMsg('');
+                  }}
+                  className={`py-2 px-3 rounded-xl border font-bold transition ${
+                    mode === 'sub'
+                      ? 'bg-red-700 text-white border-red-700'
+                      : 'bg-[#FAF6EE] text-[#1B2A22] border-[#E6DEC8]'
+                  }`}
+                >
+                  - Restar stock (Merma/Uso)
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <span className="text-[10px] font-semibold text-[#4A5D52] block">Atajos rápidos ({unit})</span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {presets.map((val) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => {
+                        setAmount(String(val));
+                        if (errMsg) setErrMsg('');
+                      }}
+                      className={`py-1.5 rounded-lg border font-mono font-semibold ${
+                        Number(amount) === val
+                          ? 'bg-[#1B4332] text-white border-[#1B4332]'
+                          : 'bg-[#FAF6EE] text-[#1B2A22] border-[#E6DEC8]'
+                      }`}
+                    >
+                      {mode === 'sub' ? `-${val}` : `+${val}`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-semibold text-[#4A5D52] block">
+                  Cantidad a {mode === 'sub' ? 'restar' : 'sumar'} ({unit})
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={amount}
+                  onChange={(e) => {
+                    setAmount(e.target.value);
+                    if (errMsg) setErrMsg('');
+                  }}
+                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl font-mono text-sm font-bold"
+                />
+              </div>
+
+              <div className="bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl p-2.5 flex items-center justify-between">
+                <span className="text-[#4A5D52]">Stock resultante:</span>
+                <span className={`font-bold text-sm ${mode === 'sub' ? 'text-red-800' : 'text-[#1B4332]'}`}>
+                  {formatSupplyQty(previewStock, unit)} {unit} ({signedDelta >= 0 ? `+${formatSupplyQty(signedDelta, unit)}` : formatSupplyQty(signedDelta, unit)} {unit})
+                </span>
+              </div>
+
+              {errMsg && (
+                <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-800 font-medium">
+                  {errMsg}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className={`py-2 rounded-xl text-white font-semibold ${
+                    mode === 'sub' ? 'bg-red-700 hover:bg-red-800' : 'bg-[#1B4332] hover:bg-[#2D6A4F]'
+                  }`}
+                >
+                  Aplicar ({mode === 'sub' ? `-${formatSupplyQty(absAmount, unit)}` : `+${formatSupplyQty(absAmount, unit)}`} {unit})
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       );
@@ -6323,13 +6477,33 @@
 
     function NewSupplyModal({ onClose, onCreate }) {
       const [name, setName] = useState('');
-      const [unit, setUnit] = useState('g');
-      const [stock, setStock] = useState(1000);
-      const [minStock, setMinStock] = useState(200);
-      const [costPerUnit, setCostPerUnit] = useState(0.1);
+      const [unit, setUnit] = useState('L');
+      const [stock, setStock] = useState(5);
+      const [minStock, setMinStock] = useState(1);
+      const [costPerUnit, setCostPerUnit] = useState(25);
+      const [errMsg, setErrMsg] = useState('');
 
-      const handleSave = () => {
-        if (!name.trim()) return;
+      const handleUnitChange = (nextUnit) => {
+        setUnit(nextUnit);
+        if (nextUnit === 'L' || nextUnit === 'kg') {
+          setStock(5);
+          setMinStock(1);
+        } else if (nextUnit === 'pza') {
+          setStock(20);
+          setMinStock(5);
+        } else {
+          setStock(1000);
+          setMinStock(200);
+        }
+      };
+
+      const handleSave = (e) => {
+        e?.preventDefault();
+        if (!name.trim()) {
+          setErrMsg('Ingresa el nombre del insumo.');
+          return;
+        }
+        setErrMsg('');
         onCreate({
           name: name.trim(),
           unit,
@@ -6342,85 +6516,96 @@
       return (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
           <div className="bg-[#FFFDF9] border border-[#E6DEC8] rounded-2xl max-w-sm w-full p-5 space-y-3 shadow-xl text-xs">
-            <div className="flex justify-between items-center">
-              <h3 className="font-bold text-sm">Nuevo insumo</h3>
-              <button type="button" onClick={onClose}>✕</button>
+            <div className="flex justify-between items-center border-b border-[#F3ECE0] pb-2">
+              <h3 className="font-bold text-sm text-[#1B4332]">Nuevo insumo</h3>
+              <button type="button" onClick={onClose} className="text-[#4A5D52] hover:text-[#1B2A22]">✕</button>
             </div>
-            <div className="space-y-1">
-              <label className="font-semibold text-[#4A5D52] block">Nombre del insumo</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Ej. Jarabe base / Vaso 16oz"
-                className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
+            <form onSubmit={handleSave} className="space-y-3">
               <div className="space-y-1">
-                <label className="font-semibold text-[#4A5D52] block">Unidad</label>
-                <select
-                  value={unit}
-                  onChange={(e) => setUnit(e.target.value)}
+                <label className="font-semibold text-[#4A5D52] block">Nombre del insumo</label>
+                <input
+                  type="text"
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (errMsg) setErrMsg('');
+                  }}
+                  placeholder="Ej. Leche entera / Café en grano"
                   className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="font-semibold text-[#4A5D52] block">Unidad</label>
+                  <select
+                    value={unit}
+                    onChange={(e) => handleUnitChange(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl font-semibold"
+                  >
+                    <option value="L">L (litros)</option>
+                    <option value="kg">kg (kilogramos)</option>
+                    <option value="ml">ml (mililitros)</option>
+                    <option value="g">g (gramos)</option>
+                    <option value="pza">pza (piezas)</option>
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-[#4A5D52] block">Costo unitario ($ / {unit})</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={costPerUnit}
+                    onChange={(e) => setCostPerUnit(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="font-semibold text-[#4A5D52] block">Stock inicial ({unit})</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={stock}
+                    onChange={(e) => setStock(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-semibold text-[#4A5D52] block">Stock mínimo ({unit})</label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    value={minStock}
+                    onChange={(e) => setMinStock(e.target.value)}
+                    className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
+                  />
+                </div>
+              </div>
+              {errMsg && (
+                <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-red-800 font-medium">
+                  {errMsg}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
                 >
-                  <option value="g">g (gramos)</option>
-                  <option value="ml">ml (mililitros)</option>
-                  <option value="pza">pza (piezas)</option>
-                </select>
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
+                >
+                  Guardar insumo
+                </button>
               </div>
-              <div className="space-y-1">
-                <label className="font-semibold text-[#4A5D52] block">Costo unitario ($)</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={costPerUnit}
-                  onChange={(e) => setCostPerUnit(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-1">
-                <label className="font-semibold text-[#4A5D52] block">Stock inicial</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={stock}
-                  onChange={(e) => setStock(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="font-semibold text-[#4A5D52] block">Stock mínimo</label>
-                <input
-                  type="number"
-                  min="0"
-                  step="any"
-                  value={minStock}
-                  onChange={(e) => setMinStock(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#FAF6EE] border border-[#E6DEC8] rounded-xl"
-                />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={onClose}
-                className="py-2 rounded-xl border border-[#E6DEC8] bg-[#FAF6EE] font-semibold"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleSave}
-                className="py-2 rounded-xl bg-[#1B4332] hover:bg-[#2D6A4F] text-white font-semibold"
-              >
-                Guardar insumo
-              </button>
-            </div>
+            </form>
           </div>
         </div>
       );
